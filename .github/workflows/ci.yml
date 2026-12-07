@@ -48,8 +48,8 @@ jobs:
           test "$(kubectl kustomize .deploy | grep -c "image: ${image}@${digest}")" = 3
       - name: Compose file
         run: |
-          cp .env.example .env
-          docker compose config --quiet
+          cp docker-compose/.env.example docker-compose/.env
+          docker compose -f docker-compose/compose.yml config --quiet
 
   test:
     runs-on: ubuntu-26.04
@@ -95,6 +95,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: apps
+          file: dockerfiles/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: false
           cache-from: type=gha,scope=zaptecctl,ignore-error=true

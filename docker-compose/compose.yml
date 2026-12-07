@@ -1,5 +1,6 @@
 ---
 # zaptec-billing-app on any Docker host (Mac, Raspberry Pi, Linux):
+#   cd docker-compose
 #   cp .env.example .env   # fill in, see README
 #   docker compose up -d --build
 # zaptecctl runs in scheduler mode (collect, monthly invoices, annual
@@ -27,7 +28,8 @@ services:
   zaptecctl:
     image: ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION:-1.0.0}
     build:
-      context: apps
+      context: ../apps
+      dockerfile: ../dockerfiles/Dockerfile
     restart: unless-stopped
     command: ["run"]
     env_file: .env
