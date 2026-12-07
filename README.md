@@ -207,6 +207,42 @@ A period or year that is not over yet is refused unless `--dry-run` is set.
 
 ## Deployment to OpenShift
 
+### Preparation (once per project)
+
+The workflows log in with a service account of the project, not with a
+personal token (that one expires). Log in once with your own account
+(`oc login --token=… --server=…` from *Copy login command* in the web
+console) and create it:
+
+```bash
+PROJECT=<your-project>
+oc -n "$PROJECT" create serviceaccount zaptec-deployer
+oc -n "$PROJECT" create rolebinding zaptec-deployer-edit \
+  --clusterrole=edit --serviceaccount="$PROJECT:zaptec-deployer"
+oc -n "$PROJECT" apply -f - <<'YAML'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zaptec-deployer-token
+  annotations:
+    kubernetes.io/service-account.name: zaptec-deployer
+type: kubernetes.io/service-account-token
+YAML
+# Long-lived token for the secret OPENSHIFT_TOKEN (do not print it in shared logs)
+oc -n "$PROJECT" get secret zaptec-deployer-token -o jsonpath='{.data.token}' | base64 -d > deployer.token
+oc whoami --show-server   # value for OPENSHIFT_SERVER
+```
+
+`edit` is enough for everything Deploy and Teardown do; the account cannot
+change permissions in the project. Check it with
+`oc auth can-i create cronjobs.batch --as=system:serviceaccount:$PROJECT:zaptec-deployer`.
+Afterwards revoke your own login token (*web console → user menu → Copy
+login command → Display token → API tokens*). To rotate the deployer
+token, delete and recreate the Secret `zaptec-deployer-token` and update
+`OPENSHIFT_TOKEN`; Teardown leaves the service account in place.
+
+### Deploy and teardown
+
 GitHub Actions deploys a released image (workflow **Deploy**, manual):
 
 1. Create the environment **openshift** (*Settings → Environments*):
