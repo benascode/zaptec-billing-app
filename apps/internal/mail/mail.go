@@ -6,7 +6,9 @@ package mail
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
+	"html"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -48,32 +50,9 @@ type SMTP struct {
 
 // Send delivers m.
 func (s SMTP) Send(ctx context.Context, m Message) error {
-	msg := gomail.NewMsg()
-	var err error
-	if s.FromName != "" {
-		err = msg.FromFormat(s.FromName, s.From)
-	} else {
-		err = msg.From(s.From)
-	}
+	msg, err := s.build(m)
 	if err != nil {
-		return fmt.Errorf("mail from: %w", err)
-	}
-	if err := msg.To(m.To...); err != nil {
-		return fmt.Errorf("mail to: %w", err)
-	}
-	if len(m.Cc) > 0 {
-		if err := msg.Cc(m.Cc...); err != nil {
-			return fmt.Errorf("mail cc: %w", err)
-		}
-	}
-	msg.Subject(m.Subject)
-	msg.SetDate()
-	msg.SetMessageID()
-	msg.SetBodyString(gomail.TypeTextPlain, m.Body)
-	for _, a := range m.Attachments {
-		if err := msg.AttachReader(a.Name, bytes.NewReader(a.Data)); err != nil {
-			return fmt.Errorf("mail attachment %s: %w", a.Name, err)
-		}
+		return err
 	}
 	opts := []gomail.Option{
 		gomail.WithPort(s.Port),
@@ -101,6 +80,66 @@ func (s SMTP) Send(ctx context.Context, m Message) error {
 		return fmt.Errorf("smtp send: %w", err)
 	}
 	return nil
+}
+
+// build turns m into a MIME message: plain text plus an HTML alternative,
+// a Message-ID in the sender's domain and no mailer headers.
+func (s SMTP) build(m Message) (*gomail.Msg, error) {
+	msg := gomail.NewMsg(gomail.WithNoDefaultUserAgent())
+	var err error
+	if s.FromName != "" {
+		err = msg.FromFormat(s.FromName, s.From)
+	} else {
+		err = msg.From(s.From)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("mail from: %w", err)
+	}
+	if err := msg.To(m.To...); err != nil {
+		return nil, fmt.Errorf("mail to: %w", err)
+	}
+	if len(m.Cc) > 0 {
+		if err := msg.Cc(m.Cc...); err != nil {
+			return nil, fmt.Errorf("mail cc: %w", err)
+		}
+	}
+	msg.Subject(m.Subject)
+	msg.SetDate()
+	from := msg.GetFrom()
+	if len(from) == 0 {
+		return nil, fmt.Errorf("mail from: no address")
+	}
+	msg.SetMessageIDWithValue(rand.Text() + "@" + domainOf(from[0].Address))
+	msg.SetBodyString(gomail.TypeTextPlain, m.Body)
+	msg.AddAlternativeString(gomail.TypeTextHTML, toHTML(m.Body))
+	for _, a := range m.Attachments {
+		if err := msg.AttachReader(a.Name, bytes.NewReader(a.Data)); err != nil {
+			return nil, fmt.Errorf("mail attachment %s: %w", a.Name, err)
+		}
+	}
+	return msg, nil
+}
+
+// domainOf returns the domain of a bare e-mail address (the part after
+// the last "@", as a quoted local part may contain one).
+func domainOf(addr string) string {
+	return strings.ToLower(addr[strings.LastIndex(addr, "@")+1:])
+}
+
+// toHTML renders a plain-text body as simple HTML: blank lines separate
+// paragraphs, single line breaks stay.
+func toHTML(body string) string {
+	var sb strings.Builder
+	sb.WriteString(`<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">`)
+	for _, p := range strings.Split(strings.TrimSpace(body), "\n\n") {
+		lines := strings.Split(strings.TrimSpace(p), "\n")
+		for i, l := range lines {
+			lines[i] = html.EscapeString(l)
+		}
+		sb.WriteString("<p>" + strings.Join(lines, "<br>") + "</p>")
+	}
+	sb.WriteString("</body></html>")
+	return sb.String()
 }
 
 // Directory writes each message's attachments plus a text file with the
