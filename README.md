@@ -1,0 +1,349 @@
+<p align="center">
+  <img src=".github/assets/banner.svg" alt="zaptec-billing-app: Zaptec API to zaptecctl and PostgreSQL, monthly invoices with Swiss QR-bill and an annual report by e-mail" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/benascode/zaptec-billing-app/actions/workflows/ci.yml"><img src="https://github.com/benascode/zaptec-billing-app/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go 1.27">
+  <img src="https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 19">
+</p>
+
+# zaptec-billing-app
+
+Bills the electricity of shared EV chargers. `zaptecctl` copies the charge
+history of a [Zaptec](https://zaptec.com) installation into PostgreSQL, sends
+every user a monthly invoice as PDF with a Swiss QR-bill and sends an annual
+report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
+(Mac, Raspberry Pi, Linux) with Docker Compose.
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start (Docker Compose)](#quick-start-docker-compose)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Deployment to OpenShift](#deployment-to-openshift)
+- [Operations](#operations)
+- [Security](#security)
+- [Design notes](#design-notes)
+- [Limitations](#limitations)
+- [Development](#development)
+- [License](#license)
+
+## Features
+
+- **Charge history** from the Zaptec cloud API (`/api/sessions/archived`,
+  the successor of `/api/chargehistory`, which Zaptec removes on
+  1 January 2027): all result pages, 31-day windows; sessions of the last
+  month are re-read, so corrections are picked up and voided or replaced
+  sessions are removed.
+- **Monthly invoice per user** for the previous month: energy, price per kWh
+  (VAT included), net amount, VAT and total, rounded to 5 Rappen.
+- **Swiss QR-bill** payment part following the Swiss Implementation
+  Guidelines 2.3: QR-IBAN with QR reference, structured addresses, QR code
+  with Swiss cross, receipt and payment part. IBAN, reference check digit and
+  field lengths are validated before anything is sent.
+- **Annual report** with the monthly energy and costs of every user (for
+  invoiced months exactly what was invoiced), sent only to the
+  administrator (`REPORT_TO`).
+- **Sent once**: every sent invoice and report is recorded in the database;
+  a repeated or retried run only sends what is missing, and parallel runs
+  are blocked by a database lock.
+- **Dry run**: writes PDFs and mail texts to a directory instead of sending.
+- **Two ways to run**: Kubernetes CronJobs (OpenShift/APPUiO) or one
+  long-running container with a built-in schedule (Docker Compose).
+- **No installation data in the repository**: names, addresses, IBAN and
+  credentials only come from environment variables.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Z[Zaptec API] -->|collect| C[zaptecctl]
+    C <--> P[(PostgreSQL)]
+    C -->|invoice: PDF with QR-bill| U[Users]
+    C -->|report: annual PDF| R[Administrator]
+```
+
+1. **collect** (hourly) reads the charge history and upserts it into
+   `charge_sessions`. The first run goes back `ZAPTEC_HISTORY_MONTHS`;
+   later runs start one month before the newest stored session.
+2. **invoice** (1st of the month, 06:00) collects first, sums the energy per
+   user for the previous month (by the session's end time, `TZ`), prices it,
+   renders the invoice with the QR-bill and mails it. Users who already got
+   theirs are skipped.
+3. **report** (1 January, 07:00) collects first, renders the annual report
+   for the previous year and mails it once.
+
+Before invoicing or reporting an older period, collect reads back to its
+start, so the data is complete even on a fresh database.
+
+On OpenShift these are three CronJobs; with Docker Compose `zaptecctl run`
+runs all three on the same schedule.
+
+## Requirements
+
+| What | Version / note |
+| --- | --- |
+| Zaptec account | a user with the owner role on the installation (Zaptec portal) |
+| SMTP account | STARTTLS on 587 or TLS on 465 |
+| QR-IBAN and QR reference | from the payee's bank (the QR reference is fixed for all invoices) |
+| Docker host | Docker Engine or Docker Desktop with Compose v2; amd64 or arm64 |
+| or Kubernetes | OpenShift 4 / Kubernetes 1.27+ (CronJob `timeZone`), a project/namespace and a token that may manage its resources |
+
+## Quick start (Docker Compose)
+
+```bash
+git clone https://github.com/benascode/zaptec-billing-app.git
+cd zaptec-billing-app
+cp .env.example .env          # fill in, see Configuration
+docker compose up -d --build  # PostgreSQL + zaptecctl run
+docker compose logs -f zaptecctl
+```
+
+Check the result before the first real run (writes to `./output`):
+
+```bash
+docker compose run --rm --user "$(id -u):$(id -g)" zaptecctl invoice --dry-run
+```
+
+`--user` lets the container write to `./output` as your user (Linux; Docker
+Desktop on a Mac does not need it). Without `--build`, Compose pulls the
+released image `ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION}`.
+
+To print a logo on invoices and report, put a PNG or JPEG into `./logo/`
+and set `LOGO_FILE=/logo/<file>`.
+
+## Configuration
+
+All settings are environment variables: `.env` for Docker Compose, GitHub
+environment secrets for OpenShift. `.env.example` lists them with example
+values (the SIX sample payee).
+
+**Zaptec and database**
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `ZAPTEC_USERNAME`, `ZAPTEC_PASSWORD` | yes | | Zaptec portal user |
+| `ZAPTEC_INSTALLATION_ID` | yes | | installation ID (UUID) |
+| `ZAPTEC_HISTORY_MONTHS` | | `13` | how far the first collect run goes back |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | yes | | used by the postgres container and by zaptecctl |
+| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_SSLMODE` | | `localhost`, `5432`, `prefer` | set by `compose.yml` and the manifests |
+| `DATABASE_URL` | | | connection string, replaces the `POSTGRES_*` settings |
+
+**Mail**
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` | yes¹ | | SMTP server and login |
+| `SMTP_PORT` | | `587` | 587 = STARTTLS (required), 465 = TLS |
+| `MAIL_FROM` | yes¹ | | sender address |
+| `MAIL_FROM_NAME`, `MAIL_SIGNATURE` | | | sender name, closing line of the mails |
+
+**Invoice**
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `TARIFF_CHF_PER_KWH` | yes | | price per kWh, VAT included |
+| `TARIFF_NAME` | yes | | shown on the invoice, e.g. `Hochtarif` |
+| `VAT_PERCENT` | yes | | VAT contained in the price, e.g. `8.1` |
+| `CREDITOR_NAME`, `CREDITOR_STREET`, `CREDITOR_BUILDING_NUMBER`, `CREDITOR_POSTCODE`, `CREDITOR_TOWN` | yes² | | payee |
+| `CREDITOR_COUNTRY` | | `CH` | |
+| `CREDITOR_IBAN` | yes | | QR-IBAN of the payee |
+| `PAYMENT_REFERENCE` | yes | | QR reference (27 digits) |
+| `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property; the name is the Zaptec user's name |
+| `DEBTOR_COUNTRY` | | `CH` | |
+| `INVOICE_PLACE` | yes | | place in the date line |
+
+**Report, schedule and other**
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `REPORT_TO` | yes³ | | recipient of the annual report (the only one: it shows every user's usage) |
+| `REPORT_SALUTATION`, `REPORT_TITLE` | | `Guten Tag`, empty | first line of the mail, subtitle of the report |
+| `COLLECT_INTERVAL` | | `1h` | `run` only |
+| `INVOICE_DAY`, `INVOICE_TIME` | | `1`, `06:00` | `run` only (CronJob: `openshift/cronjobs.yml`) |
+| `REPORT_TIME` | | `07:00` | `run` only, on 1 January |
+| `TZ` | | `Europe/Zurich` | months and schedule |
+| `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing |
+| `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
+| `LOGO_FILE` | | | PNG or JPEG for invoice and report |
+| `ZAPTEC_BILLING_VERSION` | | `1.0.0` | image tag used by `compose.yml` |
+
+¹ not in dry-run mode. ² street and building number may be empty if the
+address has none. ³ for `report` and `run`.
+
+Each command checks only the settings it needs and names the missing ones.
+
+## Usage
+
+```text
+zaptecctl collect                          copy the charge history into the database
+zaptecctl invoice [--period YYYY-MM] [--dry-run]
+zaptecctl report  [--year YYYY] [--dry-run]
+zaptecctl run     [--dry-run]              all three on the built-in schedule
+zaptecctl check                            settings, database and Zaptec login; sends nothing
+zaptecctl version
+```
+
+Examples with Docker Compose:
+
+```bash
+# Invoices for October again (only users without a recorded invoice get one)
+docker compose run --rm zaptecctl invoice --period 2026-10
+# Annual report preview
+docker compose run --rm --user "$(id -u):$(id -g)" zaptecctl report --year 2026 --dry-run
+```
+
+A period or year that is not over yet is refused unless `--dry-run` is set.
+
+## Deployment to OpenShift
+
+GitHub Actions deploys a released image (workflow **Deploy**, manual):
+
+1. Create the environment **openshift** (*Settings → Environments*):
+   deployment branch `main`, a required reviewer, and these **secrets**:
+   `OPENSHIFT_SERVER` (API URL, e.g. `https://api.<cluster>:6443`),
+   `OPENSHIFT_TOKEN` (token of a service account with `edit` in the
+   project), `OPENSHIFT_PROJECT`, plus every setting from `.env.example`
+   under the same name.
+2. Release: push a tag `v1.2.3`. **Release** builds the image for amd64 and
+   arm64 and pushes `ghcr.io/benascode/zaptec-billing-app:1.2.3` and
+   `latest` with a build provenance attestation.
+3. *Actions → Deploy → Run workflow* with version `1.2.3`. The workflow
+   - writes the Secret `zaptec-billing-app` from the environment secrets,
+   - applies `openshift/` with the image pinned by digest,
+   - checks that all three CronJobs run exactly that image,
+   - waits for PostgreSQL and runs `zaptecctl check` as a smoke test.
+
+What gets deployed (`openshift/`):
+
+| File | Content |
+| --- | --- |
+| `postgres.yml` | StatefulSet `zaptec-postgres` (PostgreSQL 19, 1 GiB volume) and its Service |
+| `cronjobs.yml` | `zaptec-collect` (hourly), `zaptec-invoice` (1st, 06:00), `zaptec-report` (1 Jan, 07:00), time zone Europe/Zurich |
+| `networkpolicy.yml` | only the zaptecctl pods may connect to PostgreSQL |
+| `kustomization.yml` | ties them together; the image is set by the deploy workflow |
+
+The GHCR package must be public (or the cluster needs a pull secret). The
+manifests target OpenShift's restricted SCC, which assigns the user ID; on
+plain Kubernetes give the PostgreSQL pod a `runAsUser`/`fsGroup` (70 in the
+alpine image). The CronJobs use the time zone Europe/Zurich, `LOGO_FILE`
+is not available there (no volume for it).
+
+**GitLab CI (alternative):** `ci/gitlab-ci.yml` runs the same lint, tests
+and image build; on a tag it pushes the image to the GitLab registry and
+offers the same deploy as a manual job. Set it as *CI/CD configuration
+file* and create the same variables (masked, protected).
+
+## Operations
+
+```bash
+# OpenShift
+oc get cronjobs,jobs,pods -l app.kubernetes.io/part-of=zaptec-billing-app
+oc create job --from=cronjob/zaptec-invoice invoice-manual   # send missing invoices now
+oc logs job/invoice-manual
+# Docker Compose
+docker compose logs --since 24h zaptecctl
+docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table invoices'
+```
+
+- **A user has no e-mail address in Zaptec:** the invoice run reports it as
+  failed (non-zero exit); add the address in the Zaptec portal and run
+  `invoice` again.
+- **Mail delivery failed:** run `invoice` again; only missing invoices are
+  sent.
+- **Backup:** `pg_dump` of the database; the charge history can also be
+  collected again from Zaptec.
+- **PostgreSQL major upgrade:** dump, start the new major with an empty
+  volume, restore. PGDATA is `/var/lib/postgresql/<major>/docker`.
+- **Failed run with Docker Compose:** `run` retries a failed invoice or
+  report run hourly for a day. If the host was off at the scheduled time,
+  the run is not caught up; run `invoice` or `report` by hand.
+- **Zaptec rate limit (HTTP 429):** a request is retried up to three times
+  as `Retry-After` says.
+- **Parallel runs:** a second `invoice` (or `report`) while one is running
+  stops with "another run is in progress".
+- **Tariff change:** set the new `TARIFF_CHF_PER_KWH` after the invoices of
+  the last month at the old price were sent; the annual report shows
+  invoiced months with their invoiced amounts.
+
+## Security
+
+- Credentials only in `.env` (git-ignored) or GitHub environment secrets;
+  the deploy workflow turns them into one Kubernetes Secret. Nothing
+  installation-specific is in the repository or the image.
+- SMTP requires TLS (STARTTLS mandatory on 587) and verifies the server
+  certificate; `ZAPTEC_API_URL` must be HTTPS, redirects are not followed
+  and login errors never include the response body.
+- Container: distroless static image, non-root (UID 65532 or the
+  OpenShift-assigned UID), read-only root file system, all capabilities
+  dropped, no service account token.
+- PostgreSQL is reachable only from the zaptecctl pods (NetworkPolicy) or,
+  with Compose, only inside the Compose network.
+- Images are built in GitHub Actions with SBOM and build provenance; base
+  images and actions are pinned by digest/SHA.
+- Logs contain user IDs, amounts and mail subjects, never credentials.
+
+## Design notes
+
+- **Go, one binary:** collect, invoice and report share the database and
+  configuration code; one small image for amd64 and arm64.
+- **Own QR-bill code:** the Go QR-bill libraries are not maintained and
+  predate the November 2025 rules (structured addresses only). The payload
+  and layout are implemented after the SIX guidelines and tested with the
+  SIX example data; QR code by `boombuler/barcode`, PDF by
+  `signintech/gopdf`, font Liberation Sans (one of the fonts the style guide
+  allows, SIL Open Font License, see `apps/internal/document/fonts/LICENSE`).
+- **Exact money:** `math/big` rationals, amounts in Rappen; each month is
+  rounded to 5 Rappen, net = gross / (1 + VAT), VAT = gross − net.
+- **CronJobs on Kubernetes, scheduler with Compose:** CronJobs are the
+  Kubernetes way (retries, history, no idle pod); a Docker host has no cron,
+  so `run` provides the same schedule there.
+- **Invoices on the 1st for the previous month** so every session of the
+  month is included (by its end time as recorded by Zaptec); the invoice
+  run collects first and stops if the Zaptec API fails.
+
+## Limitations
+
+- One installation and one price per kWh (no time-of-use tariffs).
+- One QR reference for all invoices; payments are not matched automatically.
+- Only users with a Zaptec account are billed; sessions without a user are
+  ignored.
+- The text of invoices and mails is German.
+
+## Development
+
+```bash
+cd apps
+go test ./...                       # store tests need TEST_DATABASE_URL
+TEST_DATABASE_URL=postgres://test:test@localhost:5432/test?sslmode=disable go test ./internal/store
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+DOCUMENT_OUT=/tmp go test -run 'TestRender(Invoice|Report)$' ./internal/document   # sample PDFs
+docker build -t zaptec-billing-app apps
+```
+
+| Path | Content |
+| --- | --- |
+| `apps/cmd/zaptecctl/` | command line |
+| `apps/internal/app/` | collect, invoice, report, check, scheduler |
+| `apps/internal/billing/` | energy per user and month, prices, VAT, rounding |
+| `apps/internal/qrbill/` | QR-bill payload, IBAN and reference checks, formatting |
+| `apps/internal/document/` | invoice and report PDFs, payment part, fonts |
+| `apps/internal/zaptec/` | Zaptec API client |
+| `apps/internal/store/` | PostgreSQL schema and queries |
+| `apps/internal/mail/` | SMTP and dry-run output |
+| `apps/internal/config/` | environment variables and their checks |
+| `apps/Dockerfile` | multi-arch image (distroless) |
+| `compose.yml`, `.env.example` | Docker Compose setup |
+| `openshift/` | Kubernetes/OpenShift manifests (kustomize) |
+| `.github/workflows/` | `ci.yml`, `release.yml`, `deploy.yml` |
+| `ci/gitlab-ci.yml` | GitLab CI alternative |
+
+## License
+
+[MIT](LICENSE) © Ben Schwarz. The bundled Liberation Sans fonts are under
+the SIL Open Font License 1.1.

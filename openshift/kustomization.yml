@@ -1,0 +1,18 @@
+---
+# zaptec-billing-app on OpenShift (APPUiO) or any Kubernetes cluster.
+# The deploy workflow applies this with the image pinned by digest and
+# creates the Secret "zaptec-billing-app" from the GitHub environment
+# secrets; see README.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: zaptec-billing-app
+    includeSelectors: false
+resources:
+  - postgres.yml
+  - cronjobs.yml
+  - networkpolicy.yml
+images:
+  - name: zaptecctl
+    newName: ghcr.io/benascode/zaptec-billing-app

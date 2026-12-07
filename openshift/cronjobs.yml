@@ -1,0 +1,186 @@
+---
+# Copy the charge history from the Zaptec API (hourly).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zaptec-collect
+  labels:
+    app.kubernetes.io/name: zaptec-collect
+    app.kubernetes.io/component: zaptecctl
+spec:
+  schedule: "17 * * * *"
+  timeZone: Europe/Zurich
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zaptec-collect
+            app.kubernetes.io/component: zaptecctl
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: zaptecctl
+              image: zaptecctl
+              args: ["collect"]
+              envFrom:
+                - secretRef:
+                    name: zaptec-billing-app
+              env:
+                - name: POSTGRES_HOST
+                  value: zaptec-postgres
+                - name: POSTGRES_SSLMODE
+                  value: disable
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: output
+                  mountPath: /data/output
+          volumes:
+            - name: output
+              emptyDir: {}
+---
+# Invoices for the previous month (1st of the month, 06:00).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zaptec-invoice
+  labels:
+    app.kubernetes.io/name: zaptec-invoice
+    app.kubernetes.io/component: zaptecctl
+spec:
+  schedule: "0 6 1 * *"
+  timeZone: Europe/Zurich
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zaptec-invoice
+            app.kubernetes.io/component: zaptecctl
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: zaptecctl
+              image: zaptecctl
+              args: ["invoice"]
+              envFrom:
+                - secretRef:
+                    name: zaptec-billing-app
+              env:
+                - name: POSTGRES_HOST
+                  value: zaptec-postgres
+                - name: POSTGRES_SSLMODE
+                  value: disable
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: output
+                  mountPath: /data/output
+          volumes:
+            - name: output
+              emptyDir: {}
+---
+# Annual report for the previous year (1 January, 07:00).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zaptec-report
+  labels:
+    app.kubernetes.io/name: zaptec-report
+    app.kubernetes.io/component: zaptecctl
+spec:
+  schedule: "0 7 1 1 *"
+  timeZone: Europe/Zurich
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: zaptec-report
+            app.kubernetes.io/component: zaptecctl
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: zaptecctl
+              image: zaptecctl
+              args: ["report"]
+              envFrom:
+                - secretRef:
+                    name: zaptec-billing-app
+              env:
+                - name: POSTGRES_HOST
+                  value: zaptec-postgres
+                - name: POSTGRES_SSLMODE
+                  value: disable
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: output
+                  mountPath: /data/output
+          volumes:
+            - name: output
+              emptyDir: {}

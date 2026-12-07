@@ -1,0 +1,146 @@
+---
+# GitLab CI (alternative to GitHub Actions): same checks, image build and
+# deploy, same tool versions and variable names. Set this file as the
+# CI/CD configuration file (Settings > CI/CD > General pipelines).
+#
+# Variables (masked, protected): OPENSHIFT_SERVER, OPENSHIFT_TOKEN,
+# OPENSHIFT_PROJECT and every application setting from .env.example.
+stages:
+  - validate
+  - build
+  - deploy
+
+variables:
+  IMAGE: $CI_REGISTRY_IMAGE
+  KUBECTL_VERSION: v1.37.3
+  KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+
+.on_push_or_mr:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# ----------------------------------------------------------------------
+# STAGE: VALIDATE
+# ----------------------------------------------------------------------
+lint:
+  stage: validate
+  extends: .on_push_or_mr
+  image: golangci/golangci-lint:v2.15.0@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481
+  script:
+    - cd apps
+    - go mod tidy -diff
+    - golangci-lint run ./...
+
+test:
+  stage: validate
+  extends: .on_push_or_mr
+  image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+  services:
+    - name: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+      alias: postgres
+  variables:
+    POSTGRES_DB: test
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: test
+    TEST_DATABASE_URL: postgres://test:test@postgres:5432/test?sslmode=disable
+  script:
+    - go -C apps vet ./...
+    - go -C apps test -race ./...
+
+# ----------------------------------------------------------------------
+# STAGE: BUILD - multi-arch image; pushed to the GitLab registry on tags
+# ----------------------------------------------------------------------
+.docker:
+  image: docker:29.10.1-cli-alpine3.24@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
+  services:
+    - name: docker:29.10.1-dind-alpine3.24@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+      alias: docker
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  before_script:
+    - docker buildx create --use --driver docker-container
+
+build-image:
+  stage: build
+  extends: [.docker, .on_push_or_mr]
+  script:
+    - docker buildx build --platform linux/amd64,linux/arm64 apps
+
+release-image:
+  stage: build
+  extends: .docker
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - >
+      docker buildx build --platform linux/amd64,linux/arm64 --push
+      --build-arg "VERSION=$VERSION"
+      --label "org.opencontainers.image.revision=$CI_COMMIT_SHA"
+      --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" apps
+
+# ----------------------------------------------------------------------
+# STAGE: DEPLOY - manual, on a release tag (same steps as deploy.yml)
+# ----------------------------------------------------------------------
+deploy:
+  stage: deploy
+  extends: .docker
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+      when: manual
+  environment:
+    name: openshift
+  variables:
+    # Application settings copied into the cluster Secret (empty ones are
+    # left out).
+    APP_SETTINGS: >-
+      ZAPTEC_USERNAME ZAPTEC_PASSWORD ZAPTEC_INSTALLATION_ID ZAPTEC_HISTORY_MONTHS
+      POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+      SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_SIGNATURE
+      TARIFF_CHF_PER_KWH TARIFF_NAME VAT_PERCENT
+      CREDITOR_NAME CREDITOR_STREET CREDITOR_BUILDING_NUMBER CREDITOR_POSTCODE CREDITOR_TOWN
+      CREDITOR_COUNTRY CREDITOR_IBAN PAYMENT_REFERENCE
+      DEBTOR_STREET DEBTOR_BUILDING_NUMBER DEBTOR_POSTCODE DEBTOR_TOWN DEBTOR_COUNTRY INVOICE_PLACE
+      REPORT_TO REPORT_SALUTATION REPORT_TITLE DRY_RUN
+  before_script: []
+  script:
+    - apk add --no-cache jq
+    - wget -qO /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+    - echo "${KUBECTL_SHA256}  /usr/local/bin/kubectl" | sha256sum -c -
+    - chmod 0755 /usr/local/bin/kubectl
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+    - DIGEST=$(docker buildx imagetools inspect "$IMAGE:${CI_COMMIT_TAG#v}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+    - umask 077
+    - export KUBECONFIG="$CI_PROJECT_DIR/.kubeconfig"
+    - kubectl config set-cluster target --server="$OPENSHIFT_SERVER" >/dev/null
+    - kubectl config set-credentials deployer --token="$OPENSHIFT_TOKEN" >/dev/null
+    - kubectl config set-context target --cluster=target --user=deployer --namespace="$OPENSHIFT_PROJECT" >/dev/null
+    - kubectl config use-context target >/dev/null
+    - |
+      : > app.env
+      for n in $APP_SETTINGS; do
+        v=$(printenv "$n" || true)
+        if [ -n "$v" ]; then printf '%s=%s\n' "$n" "$v" >> app.env; fi
+      done
+      kubectl create secret generic zaptec-billing-app --from-env-file=app.env --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+      rm -f app.env
+    - |
+      mkdir -p .deploy
+      printf '%s\n' \
+        'apiVersion: kustomize.config.k8s.io/v1beta1' 'kind: Kustomization' \
+        'resources:' '  - ../openshift' \
+        'images:' '  - name: ghcr.io/benascode/zaptec-billing-app' "    newName: $IMAGE" "    digest: $DIGEST" > .deploy/kustomization.yml
+      kubectl kustomize .deploy > manifests.yml
+      [ "$(grep -c "image: $IMAGE@$DIGEST" manifests.yml)" = 3 ] || { echo "image not pinned in all CronJobs"; exit 1; }
+      kubectl apply -f manifests.yml
+      kubectl rollout status statefulset/zaptec-postgres --timeout=5m
+    - |
+      job="zaptec-check-$CI_JOB_ID"
+      kubectl create job "$job" --from=cronjob/zaptec-collect --dry-run=client -o json \
+        | jq '.spec.template.spec.containers[0].args = ["check"] | .spec.backoffLimit = 0' \
+        | kubectl create -f -
+      kubectl wait --for=condition=complete "job/$job" --timeout=10m || { kubectl logs "job/$job" --tail=50; exit 1; }
+      kubectl logs "job/$job" --tail=20
+      kubectl delete job "$job" --wait=false

@@ -1,0 +1,17 @@
+# Local settings and secrets
+.env
+.kubeconfig
+
+# Runtime output (dry-run PDFs) and the local logo
+/output/*
+!/output/.gitkeep
+/logo/*
+!/logo/.gitkeep
+
+# Deploy overlay written by CI
+/.deploy/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/

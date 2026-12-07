@@ -1,0 +1,318 @@
+// Package app implements the commands: collect the charge history,
+// send the monthly invoices and the annual report, and run all three on a
+// schedule.
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
+	"github.com/benascode/zaptec-billing-app/apps/internal/config"
+	"github.com/benascode/zaptec-billing-app/apps/internal/document"
+	"github.com/benascode/zaptec-billing-app/apps/internal/mail"
+	"github.com/benascode/zaptec-billing-app/apps/internal/zaptec"
+)
+
+// History is the Zaptec API.
+type History interface {
+	ArchivedSessions(ctx context.Context, installationID string, from, to time.Time) ([]zaptec.Session, error)
+}
+
+// Store is the database.
+type Store interface {
+	LatestEnd(ctx context.Context) (time.Time, error)
+	Upsert(ctx context.Context, sessions []zaptec.Session) (int, error)
+	Sessions(ctx context.Context, from, to time.Time) ([]billing.Session, error)
+	InvoiceSent(ctx context.Context, userID string, period billing.Month) (bool, error)
+	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64) error
+	ReportSent(ctx context.Context, year int) (bool, error)
+	MarkReportSent(ctx context.Context, year int) error
+	Invoiced(ctx context.Context, from, to billing.Month) ([]billing.Recorded, error)
+	Lock(ctx context.Context, name string) (func(), error)
+	LockWait(ctx context.Context, name string) (func(), error)
+}
+
+// App wires configuration, API, database and mail together.
+type App struct {
+	Cfg    *config.Config
+	Zaptec History
+	Store  Store
+	Mail   mail.Sender
+	Now    func() time.Time
+	Log    *slog.Logger
+}
+
+// overlap is how far back each collect run re-reads already stored
+// sessions, so late corrections in the Zaptec cloud are picked up.
+const overlap = 31 * 24 * time.Hour
+
+// window is the largest time span requested from the API at once.
+const window = 31 * 24 * time.Hour
+
+func (a *App) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *App) log() *slog.Logger {
+	if a.Log != nil {
+		return a.Log
+	}
+	return slog.Default()
+}
+
+// Collect copies the completed sessions from the Zaptec API into the
+// database. The first run reads ZAPTEC_HISTORY_MONTHS back; later runs
+// start one month before the newest stored session.
+func (a *App) Collect(ctx context.Context) error {
+	return a.collect(ctx, time.Time{})
+}
+
+// collect is Collect, reading at least back to since (if set), so an
+// invoice or report for an older period works on complete data.
+func (a *App) collect(ctx context.Context, since time.Time) error {
+	if err := a.Cfg.NeedZaptec(); err != nil {
+		return err
+	}
+	now := a.now()
+	latest, err := a.Store.LatestEnd(ctx)
+	if err != nil {
+		return fmt.Errorf("read newest session: %w", err)
+	}
+	var from time.Time
+	if latest.IsZero() {
+		start := billing.MonthOf(now, a.Cfg.Location)
+		from = start.Start(a.Cfg.Location).AddDate(0, -a.Cfg.Zaptec.HistoryMonths, 0)
+	} else {
+		from = latest.Add(-overlap)
+	}
+	if !since.IsZero() && since.Before(from) {
+		from = since
+	}
+	// One collect at a time: a slower parallel fetch could otherwise
+	// re-insert a session another run just removed as voided.
+	unlock, err := a.Store.LockWait(ctx, "collect")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	fetched, written := 0, 0
+	for start := from; start.Before(now); start = start.Add(window) {
+		end := start.Add(window)
+		if end.After(now) {
+			end = now
+		}
+		sessions, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, start, end)
+		if err != nil {
+			return err
+		}
+		n, err := a.Store.Upsert(ctx, sessions)
+		if err != nil {
+			return err
+		}
+		fetched += len(sessions)
+		written += n
+	}
+	a.log().Info("charge history collected", "from", from.Format(time.RFC3339), "sessions", fetched, "written", written)
+	return nil
+}
+
+// Check validates the settings of all commands, the database connection
+// (done when the store was opened) and the Zaptec login, without sending
+// anything. The deploy workflows run it as a smoke test.
+func (a *App) Check(ctx context.Context) error {
+	for _, need := range []func() error{a.Cfg.NeedZaptec, a.Cfg.NeedInvoice, a.Cfg.NeedReport} {
+		if err := need(); err != nil {
+			return err
+		}
+	}
+	now := a.now()
+	if _, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, now.Add(-24*time.Hour), now); err != nil {
+		return err
+	}
+	a.log().Info("check passed: settings complete, database and Zaptec API reachable")
+	return nil
+}
+
+// Invoice sends one invoice per user for period. Users who already got
+// theirs (recorded in the database) are skipped, so a repeated run only
+// sends what is missing. The charge history is collected first.
+func (a *App) Invoice(ctx context.Context, period billing.Month) error {
+	if err := a.Cfg.NeedInvoice(); err != nil {
+		return err
+	}
+	loc := a.Cfg.Location
+	unlock, err := a.Store.Lock(ctx, "invoice")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := a.collect(ctx, period.Start(loc)); err != nil {
+		return fmt.Errorf("collect before invoicing: %w", err)
+	}
+	sessions, err := a.Store.Sessions(ctx, period.Start(loc), period.End(loc))
+	if err != nil {
+		return fmt.Errorf("read sessions: %w", err)
+	}
+	b := a.Cfg.Billing
+	var failed []string
+	sent := 0
+	for _, u := range billing.SumByUser(sessions) {
+		l := a.log().With("period", period.String(), "user", u.UserID)
+		amount := b.Tariff.Cost(u.EnergyKWh)
+		if amount.Gross == 0 {
+			l.Info("nothing to bill")
+			continue
+		}
+		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
+		if err != nil {
+			return fmt.Errorf("read invoice record: %w", err)
+		}
+		if done && !a.Cfg.DryRun {
+			l.Info("invoice already sent")
+			continue
+		}
+		if u.UserEmail == "" {
+			l.Warn("user has no e-mail address in Zaptec, no invoice sent")
+			failed = append(failed, u.UserID)
+			continue
+		}
+		debtor := b.Debtor
+		debtor.Name = displayName(u)
+		pdf, err := document.RenderInvoice(document.Invoice{
+			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: b.Reference,
+			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period,
+			EnergyKWh: u.EnergyKWh, Tariff: b.Tariff, TariffName: b.TariffName, Amount: amount,
+		})
+		if err != nil {
+			l.Error("invoice not rendered", "error", err)
+			failed = append(failed, u.UserID)
+			continue
+		}
+		month := document.MonthName(period)
+		msg := mail.Message{
+			To:      []string{u.UserEmail},
+			Subject: "Rechnung Ladestation " + month,
+			Body: fmt.Sprintf("Guten Tag %s\n\nIm Anhang finden Sie die Rechnung für den Strom, den Sie im %s an der Ladestation bezogen haben (%s kWh, CHF %s).\n\nFreundliche Grüsse\n%s\n",
+				debtor.Name, month, billing.KWh(u.EnergyKWh, 2), billing.CHFGrouped(amount.Gross), b.Signature),
+			Attachments: []mail.Attachment{{Name: fmt.Sprintf("Rechnung-%s-%s.pdf", period, fileName(u)), Data: pdf}},
+		}
+		if err := a.Mail.Send(ctx, msg); err != nil {
+			l.Error("invoice not sent", "error", err)
+			failed = append(failed, u.UserID)
+			continue
+		}
+		if !a.Cfg.DryRun {
+			if err := a.Store.MarkInvoiceSent(ctx, u, period, amount.Gross); err != nil {
+				return fmt.Errorf("invoice for %s sent but not recorded (it may be sent again): %w", u.UserID, err)
+			}
+		}
+		sent++
+		l.Info(a.done("invoice"), "energy_kwh", billing.KWh(u.EnergyKWh, 3), "chf", billing.CHF(amount.Gross))
+	}
+	a.log().Info("invoicing finished", "period", period.String(), "done", sent, "dry_run", a.Cfg.DryRun, "failed", len(failed))
+	if len(failed) > 0 {
+		return fmt.Errorf("%d invoice(s) for %s not sent (users %s)", len(failed), period, strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+// Report sends the annual report for year to REPORT_TO only (it shows the
+// usage of every user). It is sent once; the charge history is collected
+// first.
+func (a *App) Report(ctx context.Context, year int) error {
+	if err := a.Cfg.NeedReport(); err != nil {
+		return err
+	}
+	loc := a.Cfg.Location
+	from := time.Date(year, 1, 1, 0, 0, 0, 0, loc)
+	unlock, err := a.Store.Lock(ctx, "report")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := a.collect(ctx, from); err != nil {
+		return fmt.Errorf("collect before the report: %w", err)
+	}
+	done, err := a.Store.ReportSent(ctx, year)
+	if err != nil {
+		return fmt.Errorf("read report record: %w", err)
+	}
+	if done && !a.Cfg.DryRun {
+		a.log().Info("annual report already sent", "year", year)
+		return nil
+	}
+	sessions, err := a.Store.Sessions(ctx, from, from.AddDate(1, 0, 0))
+	if err != nil {
+		return fmt.Errorf("read sessions: %w", err)
+	}
+	recorded, err := a.Store.Invoiced(ctx, billing.Month{Year: year, Month: time.January}, billing.Month{Year: year + 1, Month: time.January})
+	if err != nil {
+		return fmt.Errorf("read invoice records: %w", err)
+	}
+	users := billing.Yearly(sessions, recorded, a.Cfg.Billing.Tariff, loc)
+	pdf, err := document.RenderReport(document.Report{
+		LogoFile: a.Cfg.LogoFile, Title: a.Cfg.Report.Title, Year: year, Date: a.now().In(loc), Users: users,
+	})
+	if err != nil {
+		return fmt.Errorf("render report: %w", err)
+	}
+	total := new(big.Rat)
+	for _, u := range users {
+		total.Add(total, u.TotalEnergy)
+	}
+	msg := mail.Message{
+		To:      []string{a.Cfg.Report.To},
+		Subject: fmt.Sprintf("Jahresbericht Ladestationen %d", year),
+		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).\n\nFreundliche Grüsse\n%s\n",
+			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), a.Cfg.Billing.Signature),
+		Attachments: []mail.Attachment{{Name: fmt.Sprintf("Jahresbericht-%d.pdf", year), Data: pdf}},
+	}
+	if err := a.Mail.Send(ctx, msg); err != nil {
+		return fmt.Errorf("send annual report: %w", err)
+	}
+	if !a.Cfg.DryRun {
+		if err := a.Store.MarkReportSent(ctx, year); err != nil {
+			return fmt.Errorf("annual report sent but not recorded: %w", err)
+		}
+	}
+	a.log().Info(a.done("annual report"), "year", year, "users", len(users))
+	return nil
+}
+
+// done names the outcome of a send for the log.
+func (a *App) done(what string) string {
+	if a.Cfg.DryRun {
+		return what + " written (dry run)"
+	}
+	return what + " sent"
+}
+
+func displayName(u billing.Usage) string {
+	if u.UserName != "" {
+		return u.UserName
+	}
+	return u.UserEmail
+}
+
+var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9]+`)
+
+func fileName(u billing.Usage) string {
+	n := strings.Trim(unsafeChars.ReplaceAllString(displayName(u), "_"), "_")
+	id := unsafeChars.ReplaceAllString(u.UserID, "")
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	if n == "" {
+		return id
+	}
+	return n + "-" + id
+}

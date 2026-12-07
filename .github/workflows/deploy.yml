@@ -1,0 +1,195 @@
+---
+# Deploys a released image to OpenShift (APPUiO) or any Kubernetes cluster:
+# writes the Secret "zaptec-billing-app" from the environment secrets,
+# applies openshift/ with the image pinned by digest, waits for
+# PostgreSQL and runs "zaptecctl check" as a smoke test.
+#
+# Environment "openshift" (secrets only):
+#   OPENSHIFT_SERVER, OPENSHIFT_TOKEN, OPENSHIFT_PROJECT
+#   plus every application setting from .env.example (same names).
+name: Deploy
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Image version to deploy (a release, e.g. 1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-openshift
+  cancel-in-progress: false
+
+env:
+  KUBECTL_VERSION: v1.37.3
+  KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+
+jobs:
+  deploy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment:
+      name: openshift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check input
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must look like 1.2.3"
+            exit 1
+          fi
+
+      - name: Install kubectl
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $RUNNER_TEMP/kubectl" | sha256sum -c -
+          install -D -m 0755 "$RUNNER_TEMP/kubectl" "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image digest
+        id: image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [[ "$digest" == sha256:* ]] || { echo "::error::image ${IMAGE}:${VERSION} not found"; exit 1; }
+          echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Connect to the cluster
+        env:
+          OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+          OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+          OPENSHIFT_PROJECT: ${{ secrets.OPENSHIFT_PROJECT }}
+        run: |
+          for v in OPENSHIFT_SERVER OPENSHIFT_TOKEN OPENSHIFT_PROJECT; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+          kubectl config set-cluster target --server="$OPENSHIFT_SERVER" >/dev/null
+          kubectl config set-credentials deployer --token="$OPENSHIFT_TOKEN" >/dev/null
+          kubectl config set-context target --cluster=target --user=deployer --namespace="$OPENSHIFT_PROJECT" >/dev/null
+          kubectl config use-context target >/dev/null
+          kubectl auth can-i create cronjobs.batch >/dev/null
+
+      - name: Write the application secret
+        env:
+          ZAPTEC_USERNAME: ${{ secrets.ZAPTEC_USERNAME }}
+          ZAPTEC_PASSWORD: ${{ secrets.ZAPTEC_PASSWORD }}
+          ZAPTEC_INSTALLATION_ID: ${{ secrets.ZAPTEC_INSTALLATION_ID }}
+          ZAPTEC_HISTORY_MONTHS: ${{ secrets.ZAPTEC_HISTORY_MONTHS }}
+          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
+          MAIL_SIGNATURE: ${{ secrets.MAIL_SIGNATURE }}
+          TARIFF_CHF_PER_KWH: ${{ secrets.TARIFF_CHF_PER_KWH }}
+          TARIFF_NAME: ${{ secrets.TARIFF_NAME }}
+          VAT_PERCENT: ${{ secrets.VAT_PERCENT }}
+          CREDITOR_NAME: ${{ secrets.CREDITOR_NAME }}
+          CREDITOR_STREET: ${{ secrets.CREDITOR_STREET }}
+          CREDITOR_BUILDING_NUMBER: ${{ secrets.CREDITOR_BUILDING_NUMBER }}
+          CREDITOR_POSTCODE: ${{ secrets.CREDITOR_POSTCODE }}
+          CREDITOR_TOWN: ${{ secrets.CREDITOR_TOWN }}
+          CREDITOR_COUNTRY: ${{ secrets.CREDITOR_COUNTRY }}
+          CREDITOR_IBAN: ${{ secrets.CREDITOR_IBAN }}
+          PAYMENT_REFERENCE: ${{ secrets.PAYMENT_REFERENCE }}
+          DEBTOR_STREET: ${{ secrets.DEBTOR_STREET }}
+          DEBTOR_BUILDING_NUMBER: ${{ secrets.DEBTOR_BUILDING_NUMBER }}
+          DEBTOR_POSTCODE: ${{ secrets.DEBTOR_POSTCODE }}
+          DEBTOR_TOWN: ${{ secrets.DEBTOR_TOWN }}
+          DEBTOR_COUNTRY: ${{ secrets.DEBTOR_COUNTRY }}
+          INVOICE_PLACE: ${{ secrets.INVOICE_PLACE }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          REPORT_SALUTATION: ${{ secrets.REPORT_SALUTATION }}
+          REPORT_TITLE: ${{ secrets.REPORT_TITLE }}
+          DRY_RUN: ${{ secrets.DRY_RUN }}
+        run: |
+          names=(ZAPTEC_USERNAME ZAPTEC_PASSWORD ZAPTEC_INSTALLATION_ID ZAPTEC_HISTORY_MONTHS
+            POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+            SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_SIGNATURE
+            TARIFF_CHF_PER_KWH TARIFF_NAME VAT_PERCENT
+            CREDITOR_NAME CREDITOR_STREET CREDITOR_BUILDING_NUMBER CREDITOR_POSTCODE CREDITOR_TOWN
+            CREDITOR_COUNTRY CREDITOR_IBAN PAYMENT_REFERENCE
+            DEBTOR_STREET DEBTOR_BUILDING_NUMBER DEBTOR_POSTCODE DEBTOR_TOWN DEBTOR_COUNTRY INVOICE_PLACE
+            REPORT_TO REPORT_SALUTATION REPORT_TITLE DRY_RUN)
+          umask 077
+          env_file="$RUNNER_TEMP/app.env"
+          : > "$env_file"
+          for n in "${names[@]}"; do
+            if [ -n "${!n}" ]; then
+              printf '%s=%s\n' "$n" "${!n}" >> "$env_file"
+            fi
+          done
+          for n in POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD; do
+            [ -n "${!n}" ] || { echo "::error::secret $n is not set"; exit 1; }
+          done
+          kubectl create secret generic zaptec-billing-app --from-env-file="$env_file" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          rm -f "$env_file"
+          echo "Secret zaptec-billing-app written."
+
+      - name: Apply manifests
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          mkdir -p .deploy
+          cat > .deploy/kustomization.yml <<YAML
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - ../openshift
+          images:
+            - name: ghcr.io/benascode/zaptec-billing-app
+              newName: ${IMAGE}
+              digest: ${DIGEST}
+          YAML
+          kubectl kustomize .deploy > "$RUNNER_TEMP/manifests.yml"
+          pinned=$(grep -c "image: ${IMAGE}@${DIGEST}" "$RUNNER_TEMP/manifests.yml" || true)
+          if [ "$pinned" != 3 ]; then
+            echo "::error::expected 3 CronJobs with ${IMAGE}@${DIGEST}, found ${pinned}"
+            exit 1
+          fi
+          kubectl apply -f "$RUNNER_TEMP/manifests.yml"
+          kubectl rollout status statefulset/zaptec-postgres --timeout=5m
+
+      - name: Smoke test (zaptecctl check)
+        env:
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          # Settings of all commands, database and Zaptec login; sends nothing.
+          job="zaptec-check-${RUN_ID}"
+          kubectl create job "$job" --from=cronjob/zaptec-collect --dry-run=client -o json \
+            | jq '.spec.template.spec.containers[0].args = ["check"] | .spec.backoffLimit = 0' \
+            | kubectl create -f -
+          if ! kubectl wait --for=condition=complete "job/$job" --timeout=10m; then
+            kubectl logs "job/$job" --tail=50 || true
+            exit 1
+          fi
+          kubectl logs "job/$job" --tail=20
+          kubectl delete job "$job" --wait=false

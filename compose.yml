@@ -1,0 +1,51 @@
+---
+# zaptec-billing-app on any Docker host (Mac, Raspberry Pi, Linux):
+#   cp .env.example .env   # fill in, see README
+#   docker compose up -d --build
+# zaptecctl runs in scheduler mode (collect, monthly invoices, annual
+# report); PostgreSQL keeps its data in the volume "pgdata".
+name: zaptec-billing-app
+
+services:
+  postgres:
+    image: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+
+  zaptecctl:
+    image: ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION:-1.0.0}
+    build:
+      context: apps
+    restart: unless-stopped
+    command: ["run"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_SSLMODE: disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Dry-run output (PDFs and mail texts) and the optional logo.
+      - ./output:/data/output
+      - ./logo:/logo:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:

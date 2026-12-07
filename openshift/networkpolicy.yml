@@ -1,0 +1,19 @@
+---
+# Only the zaptecctl jobs may connect to PostgreSQL.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zaptec-postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: zaptec-postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: zaptecctl
+      ports:
+        - port: 5432
+          protocol: TCP
