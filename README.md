@@ -225,11 +225,11 @@ GitHub Actions deploys a released image (workflow **Deploy**, manual):
    - waits for PostgreSQL and runs `zaptecctl check` as a smoke test.
 
 To remove it again: *Actions → Teardown → Run workflow*, type `teardown`.
-It deletes the CronJobs (with their Jobs), the database StatefulSet,
-Service, NetworkPolicy and the Secret; first it suspends the CronJobs and
-waits for running jobs. The database volume `data-zaptec-database-0`
-(charge data and the record of sent invoices) is kept unless `delete_data`
-is checked.
+It suspends the CronJobs, waits for running jobs and then deletes
+everything: CronJobs (with their Jobs), the database StatefulSet, Service,
+NetworkPolicy, the database volume (charge data and the record of sent
+invoices; make a `pg_dump` first if you need it) and the Secret. The
+deployer's service account stays, so Deploy works again afterwards.
 
 What gets deployed (`openshift/`):
 
@@ -249,7 +249,7 @@ is not available there (no volume for it).
 **GitLab CI (alternative):** `ci/gitlab-ci.yml` runs the same lint, tests
 and image build; on a tag it pushes the image to the GitLab registry and
 offers the same deploy as a manual job, plus a manual `teardown` job on
-`main` (variable `DELETE_DATA=true` also deletes the volume). Set it as *CI/CD configuration
+`main` that deletes everything the same way. Set it as *CI/CD configuration
 file* and create the same variables (masked, protected).
 
 ## Operations

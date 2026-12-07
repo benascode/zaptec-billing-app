@@ -148,8 +148,8 @@ deploy:
       kubectl delete job "$job" --wait=false
 
 # ----------------------------------------------------------------------
-# STAGE: DEPLOY - teardown, manual (same steps as teardown.yml). Set
-# DELETE_DATA=true when starting it to delete the database volume too.
+# STAGE: DEPLOY - teardown, manual (same steps as teardown.yml): deletes
+# everything including the database volume and the application Secret.
 # ----------------------------------------------------------------------
 teardown:
   stage: deploy
@@ -163,9 +163,8 @@ teardown:
     name: openshift
     action: stop
   variables:
-    DELETE_DATA: "false"
     SELECTOR: app.kubernetes.io/part-of=zaptec-billing-app
-    VOLUME: data-zaptec-database-0
+    VOLUMES: data-zaptec-database-0 data-zaptec-postgres-0
   before_script: []
   script:
     - wget -qO /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
@@ -194,6 +193,8 @@ teardown:
     - kubectl delete cronjob -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
     - kubectl delete statefulset,service,networkpolicy -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
     - kubectl delete secret zaptec-billing-app --ignore-not-found
-    - if [ "$DELETE_DATA" = true ]; then kubectl delete pvc "$VOLUME" --ignore-not-found --wait --timeout=5m; fi
-    - kubectl get all,networkpolicy,secret -l "$SELECTOR" || true
-    - kubectl get pvc "$VOLUME" 2>/dev/null && echo "database volume kept (DELETE_DATA=true removes it)" || true
+    - kubectl delete pvc $VOLUMES --ignore-not-found --wait --timeout=5m
+    - kubectl delete pvc,secret -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+    - kubectl get cronjob,job,statefulset,pod,service,networkpolicy,pvc,secret -l "$SELECTOR"
+    - kubectl get pvc $VOLUMES --ignore-not-found
+    - kubectl get secret zaptec-billing-app --ignore-not-found
