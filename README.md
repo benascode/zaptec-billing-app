@@ -328,6 +328,8 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
 
 ## Security
 
+Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+
 - Credentials only in `.env` (git-ignored) or GitHub environment secrets;
   the deploy workflow turns them into one Kubernetes Secret. Nothing
   installation-specific is in the repository or the image.
