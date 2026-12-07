@@ -1,0 +1,115 @@
+---
+# Removes zaptec-billing-app completely from the OpenShift project:
+# CronJobs (with their Jobs), the PostgreSQL StatefulSet, Services,
+# NetworkPolicies, the database volume (all charge data and the record of
+# sent invoices) and the application Secret. The deployer's service
+# account and its token are not touched.
+#
+# Environment "openshift" (secrets only): OPENSHIFT_SERVER,
+# OPENSHIFT_TOKEN, OPENSHIFT_PROJECT.
+name: Teardown
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "teardown" to confirm
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Same group as Deploy: never both at once.
+concurrency:
+  group: deploy-openshift
+  cancel-in-progress: false
+
+env:
+  KUBECTL_VERSION: v1.37.3
+  KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+  SELECTOR: app.kubernetes.io/part-of=zaptec-billing-app
+  # Database volumes (data-zaptec-postgres-0: name before 1.0.1).
+  VOLUMES: data-zaptec-database-0 data-zaptec-postgres-0
+
+jobs:
+  teardown:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment:
+      name: openshift
+    steps:
+      - name: Check input
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != teardown ]; then
+            echo "::error::type \"teardown\" to confirm"
+            exit 1
+          fi
+
+      - name: Install kubectl
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $RUNNER_TEMP/kubectl" | sha256sum -c -
+          install -D -m 0755 "$RUNNER_TEMP/kubectl" "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Connect to the cluster
+        env:
+          OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+          OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+          OPENSHIFT_PROJECT: ${{ secrets.OPENSHIFT_PROJECT }}
+        run: |
+          for v in OPENSHIFT_SERVER OPENSHIFT_TOKEN OPENSHIFT_PROJECT; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+          kubectl config set-cluster target --server="$OPENSHIFT_SERVER" >/dev/null
+          kubectl config set-credentials deployer --token="$OPENSHIFT_TOKEN" >/dev/null
+          kubectl config set-context target --cluster=target --user=deployer --namespace="$OPENSHIFT_PROJECT" >/dev/null
+          kubectl config use-context target >/dev/null
+          kubectl auth can-i delete cronjobs.batch >/dev/null
+
+      - name: Stop the CronJobs and wait for running jobs
+        run: |
+          # A running invoice job must still be able to record what it sent.
+          for cj in $(kubectl get cronjob -l "$SELECTOR" -o name); do
+            kubectl patch "$cj" --type=merge -p '{"spec":{"suspend":true}}'
+          done
+          for _ in $(seq 1 90); do
+            running=$(kubectl get pods -l app.kubernetes.io/component=zaptecctl \
+              --field-selector=status.phase=Running -o name)
+            [ -z "$running" ] && exit 0
+            echo "waiting for: $running"
+            sleep 10
+          done
+          echo "::error::jobs still running after 15 minutes; CronJobs stay suspended"
+          exit 1
+
+      - name: Delete the application
+        run: |
+          # Jobs created from a CronJob (scheduled or by hand) are deleted
+          # with it.
+          kubectl delete cronjob -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+          kubectl delete statefulset,service,networkpolicy -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+          kubectl delete secret zaptec-billing-app --ignore-not-found
+
+      - name: Delete the database volume and the secrets
+        run: |
+          # shellcheck disable=SC2086 # VOLUMES is a list
+          kubectl delete pvc $VOLUMES --ignore-not-found --wait --timeout=5m
+          kubectl delete pvc,secret -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+
+      - name: Remaining resources
+        run: |
+          # shellcheck disable=SC2086
+          left=$(kubectl get cronjob,job,statefulset,pod,service,networkpolicy,pvc,secret -l "$SELECTOR" -o name
+            kubectl get pvc $VOLUMES -o name --ignore-not-found
+            kubectl get secret zaptec-billing-app -o name --ignore-not-found)
+          if [ -n "$left" ]; then
+            echo "::error::still present:"; echo "$left"; exit 1
+          fi
+          echo "zaptec-billing-app removed"

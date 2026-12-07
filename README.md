@@ -98,29 +98,34 @@ runs all three on the same schedule.
 
 ```bash
 git clone https://github.com/benascode/zaptec-billing-app.git
-cd zaptec-billing-app
+cd zaptec-billing-app/docker-compose
 cp .env.example .env          # fill in, see Configuration
 docker compose up -d --build  # PostgreSQL + zaptecctl run
 docker compose logs -f zaptecctl
 ```
 
-Check the result before the first real run (writes to `./output`):
+All Docker Compose commands run in `docker-compose/`. (Upgrading from a
+version with `compose.yml` in the repository root: move `.env` and the
+contents of `logo/` and `output/` into `docker-compose/`; the database
+volume stays the same.) Check the result
+before the first real run (writes to `docker-compose/output/`):
 
 ```bash
 docker compose run --rm --user "$(id -u):$(id -g)" zaptecctl invoice --dry-run
 ```
 
-`--user` lets the container write to `./output` as your user (Linux; Docker
+`--user` lets the container write to `output/` as your user (Linux; Docker
 Desktop on a Mac does not need it). Without `--build`, Compose pulls the
 released image `ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION}`.
 
-To print a logo on invoices and report, put a PNG or JPEG into `./logo/`
+To print a logo on invoices and report, put a PNG or JPEG into
+`docker-compose/logo/`
 and set `LOGO_FILE=/logo/<file>`.
 
 ## Configuration
 
 All settings are environment variables: `.env` for Docker Compose, GitHub
-environment secrets for OpenShift. `.env.example` lists them with example
+environment secrets for OpenShift. `docker-compose/.env.example` lists them with example
 values (the SIX sample payee).
 
 **Zaptec and database**
@@ -131,7 +136,7 @@ values (the SIX sample payee).
 | `ZAPTEC_INSTALLATION_ID` | yes | | installation ID (UUID) |
 | `ZAPTEC_HISTORY_MONTHS` | | `13` | how far the first collect run goes back |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | yes | | used by the postgres container and by zaptecctl |
-| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_SSLMODE` | | `localhost`, `5432`, `prefer` | set by `compose.yml` and the manifests |
+| `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_SSLMODE` | | `localhost`, `5432`, `prefer` | set by `docker-compose/compose.yml` and the manifests |
 | `DATABASE_URL` | | | connection string, replaces the `POSTGRES_*` settings |
 
 **Mail**
@@ -171,7 +176,7 @@ values (the SIX sample payee).
 | `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
-| `ZAPTEC_BILLING_VERSION` | | `1.0.0` | image tag used by `compose.yml` |
+| `ZAPTEC_BILLING_VERSION` | | `1.0.0` | image tag used by `docker-compose/compose.yml` |
 
 ¹ not in dry-run mode. ² street and building number may be empty if the
 address has none. ³ for `report` and `run`.
@@ -189,7 +194,7 @@ zaptecctl check                            settings, database and Zaptec login; 
 zaptecctl version
 ```
 
-Examples with Docker Compose:
+Examples with Docker Compose (in `docker-compose/`):
 
 ```bash
 # Invoices for October again (only users without a recorded invoice get one)
@@ -202,13 +207,49 @@ A period or year that is not over yet is refused unless `--dry-run` is set.
 
 ## Deployment to OpenShift
 
+### Preparation (once per project)
+
+The workflows log in with a service account of the project, not with a
+personal token (that one expires). Log in once with your own account
+(`oc login --token=… --server=…` from *Copy login command* in the web
+console) and create it:
+
+```bash
+PROJECT=<your-project>
+oc -n "$PROJECT" create serviceaccount zaptec-deployer
+oc -n "$PROJECT" create rolebinding zaptec-deployer-edit \
+  --clusterrole=edit --serviceaccount="$PROJECT:zaptec-deployer"
+oc -n "$PROJECT" apply -f - <<'YAML'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zaptec-deployer-token
+  annotations:
+    kubernetes.io/service-account.name: zaptec-deployer
+type: kubernetes.io/service-account-token
+YAML
+# Long-lived token for the secret OPENSHIFT_TOKEN (do not print it in shared logs)
+oc -n "$PROJECT" get secret zaptec-deployer-token -o jsonpath='{.data.token}' | base64 -d > deployer.token
+oc whoami --show-server   # value for OPENSHIFT_SERVER
+```
+
+`edit` is enough for everything Deploy and Teardown do; the account cannot
+change permissions in the project. Check it with
+`oc auth can-i create cronjobs.batch --as=system:serviceaccount:$PROJECT:zaptec-deployer`.
+Afterwards revoke your own login token (*web console → user menu → Copy
+login command → Display token → API tokens*). To rotate the deployer
+token, delete and recreate the Secret `zaptec-deployer-token` and update
+`OPENSHIFT_TOKEN`; Teardown leaves the service account in place.
+
+### Deploy and teardown
+
 GitHub Actions deploys a released image (workflow **Deploy**, manual):
 
 1. Create the environment **openshift** (*Settings → Environments*):
    deployment branch `main`, a required reviewer, and these **secrets**:
    `OPENSHIFT_SERVER` (API URL, e.g. `https://api.<cluster>:6443`),
    `OPENSHIFT_TOKEN` (token of a service account with `edit` in the
-   project), `OPENSHIFT_PROJECT`, plus every setting from `.env.example`
+   project), `OPENSHIFT_PROJECT`, plus every setting from `docker-compose/.env.example`
    under the same name.
 2. Release: push a tag `v1.2.3`. **Release** builds the image for amd64 and
    arm64 and pushes `ghcr.io/benascode/zaptec-billing-app:1.2.3` and
@@ -219,11 +260,18 @@ GitHub Actions deploys a released image (workflow **Deploy**, manual):
    - checks that all three CronJobs run exactly that image,
    - waits for PostgreSQL and runs `zaptecctl check` as a smoke test.
 
+To remove it again: *Actions → Teardown → Run workflow*, type `teardown`.
+It suspends the CronJobs, waits for running jobs and then deletes
+everything: CronJobs (with their Jobs), the database StatefulSet, Service,
+NetworkPolicy, the database volume (charge data and the record of sent
+invoices; make a `pg_dump` first if you need it) and the Secret. The
+deployer's service account stays, so Deploy works again afterwards.
+
 What gets deployed (`openshift/`):
 
 | File | Content |
 | --- | --- |
-| `postgres.yml` | StatefulSet `zaptec-postgres` (PostgreSQL 19, 1 GiB volume) and its Service |
+| `database.yml` | StatefulSet `zaptec-database` (PostgreSQL 19, 1 GiB volume) and its Service |
 | `cronjobs.yml` | `zaptec-collect` (hourly), `zaptec-invoice` (1st, 06:00), `zaptec-report` (1 Jan, 07:00), time zone Europe/Zurich |
 | `networkpolicy.yml` | only the zaptecctl pods may connect to PostgreSQL |
 | `kustomization.yml` | ties them together; the image is set by the deploy workflow |
@@ -236,7 +284,8 @@ is not available there (no volume for it).
 
 **GitLab CI (alternative):** `ci/gitlab-ci.yml` runs the same lint, tests
 and image build; on a tag it pushes the image to the GitLab registry and
-offers the same deploy as a manual job. Set it as *CI/CD configuration
+offers the same deploy as a manual job, plus a manual `teardown` job on
+`main` that deletes everything the same way. Set it as *CI/CD configuration
 file* and create the same variables (masked, protected).
 
 ## Operations
@@ -246,7 +295,8 @@ file* and create the same variables (masked, protected).
 oc get cronjobs,jobs,pods -l app.kubernetes.io/part-of=zaptec-billing-app
 oc create job --from=cronjob/zaptec-invoice invoice-manual   # send missing invoices now
 oc logs job/invoice-manual
-# Docker Compose
+oc rsh statefulset/zaptec-database psql -c 'table invoices'   # PGUSER/PGDATABASE are set
+# Docker Compose (in docker-compose/)
 docker compose logs --since 24h zaptecctl
 docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table invoices'
 ```
@@ -258,6 +308,11 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   sent.
 - **Backup:** `pg_dump` of the database; the charge history can also be
   collected again from Zaptec.
+- **Harmless PostgreSQL messages on OpenShift:** `chmod: /run/postgresql:
+  Operation not permitted` (random user ID) and `no usable system locales
+  were found` (alpine image) at the first start; the database works.
+  `role "1001410000" does not exist` means psql was started without a
+  user; in the pod `PGUSER` and `PGDATABASE` are set for that.
 - **PostgreSQL major upgrade:** dump, start the new major with an empty
   volume, restore. PGDATA is `/var/lib/postgresql/<major>/docker`.
 - **Failed run with Docker Compose:** `run` retries a failed invoice or
@@ -323,7 +378,7 @@ go test ./...                       # store tests need TEST_DATABASE_URL
 TEST_DATABASE_URL=postgres://test:test@localhost:5432/test?sslmode=disable go test ./internal/store
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 DOCUMENT_OUT=/tmp go test -run 'TestRender(Invoice|Report)$' ./internal/document   # sample PDFs
-docker build -t zaptec-billing-app apps
+cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app apps
 ```
 
 | Path | Content |
@@ -337,10 +392,10 @@ docker build -t zaptec-billing-app apps
 | `apps/internal/store/` | PostgreSQL schema and queries |
 | `apps/internal/mail/` | SMTP and dry-run output |
 | `apps/internal/config/` | environment variables and their checks |
-| `apps/Dockerfile` | multi-arch image (distroless) |
-| `compose.yml`, `.env.example` | Docker Compose setup |
+| `dockerfiles/Dockerfile` | multi-arch image (distroless), build context `apps/` |
+| `docker-compose/` | `compose.yml`, `.env.example`, `output/`, `logo/` |
 | `openshift/` | Kubernetes/OpenShift manifests (kustomize) |
-| `.github/workflows/` | `ci.yml`, `release.yml`, `deploy.yml` |
+| `.github/workflows/` | `ci.yml`, `release.yml`, `deploy.yml`, `teardown.yml` |
 | `ci/gitlab-ci.yml` | GitLab CI alternative |
 
 ## License

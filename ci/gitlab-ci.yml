@@ -4,7 +4,7 @@
 # CI/CD configuration file (Settings > CI/CD > General pipelines).
 #
 # Variables (masked, protected): OPENSHIFT_SERVER, OPENSHIFT_TOKEN,
-# OPENSHIFT_PROJECT and every application setting from .env.example.
+# OPENSHIFT_PROJECT and every application setting from docker-compose/.env.example.
 stages:
   - validate
   - build
@@ -65,7 +65,7 @@ build-image:
   stage: build
   extends: [.docker, .on_push_or_mr]
   script:
-    - docker buildx build --platform linux/amd64,linux/arm64 apps
+    - docker buildx build --platform linux/amd64,linux/arm64 -f dockerfiles/Dockerfile apps
 
 release-image:
   stage: build
@@ -79,7 +79,7 @@ release-image:
       docker buildx build --platform linux/amd64,linux/arm64 --push
       --build-arg "VERSION=$VERSION"
       --label "org.opencontainers.image.revision=$CI_COMMIT_SHA"
-      --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" apps
+      --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" -f dockerfiles/Dockerfile apps
 
 # ----------------------------------------------------------------------
 # STAGE: DEPLOY - manual, on a release tag (same steps as deploy.yml)
@@ -90,6 +90,8 @@ deploy:
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
       when: manual
+  # Never at the same time as teardown.
+  resource_group: openshift
   environment:
     name: openshift
   variables:
@@ -135,7 +137,7 @@ deploy:
       kubectl kustomize .deploy > manifests.yml
       [ "$(grep -c "image: $IMAGE@$DIGEST" manifests.yml)" = 3 ] || { echo "image not pinned in all CronJobs"; exit 1; }
       kubectl apply -f manifests.yml
-      kubectl rollout status statefulset/zaptec-postgres --timeout=5m
+      kubectl rollout status statefulset/zaptec-database --timeout=5m
     - |
       job="zaptec-check-$CI_JOB_ID"
       kubectl create job "$job" --from=cronjob/zaptec-collect --dry-run=client -o json \
@@ -144,3 +146,55 @@ deploy:
       kubectl wait --for=condition=complete "job/$job" --timeout=10m || { kubectl logs "job/$job" --tail=50; exit 1; }
       kubectl logs "job/$job" --tail=20
       kubectl delete job "$job" --wait=false
+
+# ----------------------------------------------------------------------
+# STAGE: DEPLOY - teardown, manual (same steps as teardown.yml): deletes
+# everything including the database volume and the application Secret.
+# ----------------------------------------------------------------------
+teardown:
+  stage: deploy
+  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  resource_group: openshift
+  environment:
+    name: openshift
+    action: stop
+  variables:
+    SELECTOR: app.kubernetes.io/part-of=zaptec-billing-app
+    VOLUMES: data-zaptec-database-0 data-zaptec-postgres-0
+  before_script: []
+  script:
+    - wget -qO /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+    - echo "${KUBECTL_SHA256}  /usr/local/bin/kubectl" | sha256sum -c -
+    - chmod 0755 /usr/local/bin/kubectl
+    - |
+      for v in OPENSHIFT_SERVER OPENSHIFT_TOKEN OPENSHIFT_PROJECT; do
+        [ -n "$(printenv "$v")" ] || { echo "variable $v is not set"; exit 1; }
+      done
+    - umask 077
+    - export KUBECONFIG="$CI_PROJECT_DIR/.kubeconfig"
+    - kubectl config set-cluster target --server="$OPENSHIFT_SERVER" >/dev/null
+    - kubectl config set-credentials deployer --token="$OPENSHIFT_TOKEN" >/dev/null
+    - kubectl config set-context target --cluster=target --user=deployer --namespace="$OPENSHIFT_PROJECT" >/dev/null
+    - kubectl config use-context target >/dev/null
+    - |
+      # Stop the CronJobs and let running jobs record what they sent.
+      for cj in $(kubectl get cronjob -l "$SELECTOR" -o name); do
+        kubectl patch "$cj" --type=merge -p '{"spec":{"suspend":true}}'
+      done
+      i=0
+      while [ -n "$(kubectl get pods -l app.kubernetes.io/component=zaptecctl --field-selector=status.phase=Running -o name)" ]; do
+        i=$((i + 1)); [ "$i" -le 90 ] || { echo "jobs still running after 15 minutes"; exit 1; }
+        sleep 10
+      done
+    - kubectl delete cronjob -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+    - kubectl delete statefulset,service,networkpolicy -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+    - kubectl delete secret zaptec-billing-app --ignore-not-found
+    - kubectl delete pvc $VOLUMES --ignore-not-found --wait --timeout=5m
+    - kubectl delete pvc,secret -l "$SELECTOR" --ignore-not-found --wait --timeout=5m
+    - kubectl get cronjob,job,statefulset,pod,service,networkpolicy,pvc,secret -l "$SELECTOR"
+    - kubectl get pvc $VOLUMES --ignore-not-found
+    - kubectl get secret zaptec-billing-app --ignore-not-found

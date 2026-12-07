@@ -3,10 +3,12 @@
 .kubeconfig
 
 # Runtime output (dry-run PDFs) and the local logo
-/output/*
-!/output/.gitkeep
-/logo/*
-!/logo/.gitkeep
+/output/
+/logo/
+/docker-compose/output/*
+!/docker-compose/output/.gitkeep
+/docker-compose/logo/*
+!/docker-compose/logo/.gitkeep
 
 # Deploy overlay written by CI
 /.deploy/
