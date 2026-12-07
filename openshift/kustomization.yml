@@ -10,7 +10,7 @@ labels:
       app.kubernetes.io/part-of: zaptec-billing-app
     includeSelectors: false
 resources:
-  - postgres.yml
+  - database.yml
   - cronjobs.yml
   - networkpolicy.yml
 images:

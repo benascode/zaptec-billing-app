@@ -40,7 +40,7 @@ spec:
                     name: zaptec-billing-app
               env:
                 - name: POSTGRES_HOST
-                  value: zaptec-postgres
+                  value: zaptec-database
                 - name: POSTGRES_SSLMODE
                   value: disable
               resources:
@@ -102,7 +102,7 @@ spec:
                     name: zaptec-billing-app
               env:
                 - name: POSTGRES_HOST
-                  value: zaptec-postgres
+                  value: zaptec-database
                 - name: POSTGRES_SSLMODE
                   value: disable
               resources:
@@ -164,7 +164,7 @@ spec:
                     name: zaptec-billing-app
               env:
                 - name: POSTGRES_HOST
-                  value: zaptec-postgres
+                  value: zaptec-database
                 - name: POSTGRES_SSLMODE
                   value: disable
               resources:

@@ -6,7 +6,7 @@
 #
 # Environment "openshift" (secrets only):
 #   OPENSHIFT_SERVER, OPENSHIFT_TOKEN, OPENSHIFT_PROJECT
-#   plus every application setting from .env.example (same names).
+#   plus every application setting from docker-compose/.env.example (same names).
 name: Deploy
 
 on:  # yamllint disable-line rule:truthy
@@ -176,7 +176,7 @@ jobs:
             exit 1
           fi
           kubectl apply -f "$RUNNER_TEMP/manifests.yml"
-          kubectl rollout status statefulset/zaptec-postgres --timeout=5m
+          kubectl rollout status statefulset/zaptec-database --timeout=5m
 
       - name: Smoke test (zaptecctl check)
         env:
