@@ -28,7 +28,7 @@ lint:
   extends: .on_push_or_mr
   image: golangci/golangci-lint:v2.15.0@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481
   script:
-    - cd apps
+    - cd go
     - go mod tidy -diff
     - golangci-lint run ./...
 
@@ -45,8 +45,8 @@ test:
     POSTGRES_PASSWORD: test
     TEST_DATABASE_URL: postgres://test:test@postgres:5432/test?sslmode=disable
   script:
-    - go -C apps vet ./...
-    - go -C apps test -race ./...
+    - go -C go vet ./...
+    - go -C go test -race ./...
 
 # ----------------------------------------------------------------------
 # STAGE: BUILD - multi-arch image; pushed to the GitLab registry on tags
@@ -65,7 +65,7 @@ build-image:
   stage: build
   extends: [.docker, .on_push_or_mr]
   script:
-    - docker buildx build --platform linux/amd64,linux/arm64 -f dockerfiles/Dockerfile apps
+    - docker buildx build --platform linux/amd64,linux/arm64 -f dockerfiles/Dockerfile go
 
 release-image:
   stage: build
@@ -79,7 +79,7 @@ release-image:
       docker buildx build --platform linux/amd64,linux/arm64 --push
       --build-arg "VERSION=$VERSION"
       --label "org.opencontainers.image.revision=$CI_COMMIT_SHA"
-      --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" -f dockerfiles/Dockerfile apps
+      --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" -f dockerfiles/Dockerfile go
 
 # ----------------------------------------------------------------------
 # STAGE: DEPLOY - manual, on a release tag (same steps as deploy.yml)

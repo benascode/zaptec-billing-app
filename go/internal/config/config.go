@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
 // Config holds all settings. Which ones are required depends on the

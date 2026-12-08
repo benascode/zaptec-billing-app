@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/zaptec"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
 // Store is a connection pool with the application's queries.

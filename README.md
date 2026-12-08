@@ -176,7 +176,7 @@ values (the SIX sample payee).
 | `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
-| `ZAPTEC_BILLING_VERSION` | | `1.0.0` | image tag used by `docker-compose/compose.yml` |
+| `ZAPTEC_BILLING_VERSION` | | `1.0.1` | image tag used by `docker-compose/compose.yml` |
 
 ¹ not in dry-run mode. ² street and building number may be empty if the
 address has none. ³ for `report` and `run`.
@@ -354,7 +354,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
   and layout are implemented after the SIX guidelines and tested with the
   SIX example data; QR code by `boombuler/barcode`, PDF by
   `signintech/gopdf`, font Liberation Sans (one of the fonts the style guide
-  allows, SIL Open Font License, see `apps/internal/document/fonts/LICENSE`).
+  allows, SIL Open Font License, see `go/internal/document/fonts/LICENSE`).
 - **Exact money:** `math/big` rationals, amounts in Rappen; each month is
   rounded to 5 Rappen, net = gross / (1 + VAT), VAT = gross − net.
 - **CronJobs on Kubernetes, scheduler with Compose:** CronJobs are the
@@ -375,26 +375,26 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 ## Development
 
 ```bash
-cd apps
+cd go
 go test ./...                       # store tests need TEST_DATABASE_URL
 TEST_DATABASE_URL=postgres://test:test@localhost:5432/test?sslmode=disable go test ./internal/store
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 DOCUMENT_OUT=/tmp go test -run 'TestRender(Invoice|Report)$' ./internal/document   # sample PDFs
-cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app apps
+cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 ```
 
 | Path | Content |
 | --- | --- |
-| `apps/cmd/zaptecctl/` | command line |
-| `apps/internal/app/` | collect, invoice, report, check, scheduler |
-| `apps/internal/billing/` | energy per user and month, prices, VAT, rounding |
-| `apps/internal/qrbill/` | QR-bill payload, IBAN and reference checks, formatting |
-| `apps/internal/document/` | invoice and report PDFs, payment part, fonts |
-| `apps/internal/zaptec/` | Zaptec API client |
-| `apps/internal/store/` | PostgreSQL schema and queries |
-| `apps/internal/mail/` | SMTP and dry-run output |
-| `apps/internal/config/` | environment variables and their checks |
-| `dockerfiles/Dockerfile` | multi-arch image (distroless), build context `apps/` |
+| `go/cmd/zaptecctl/` | command line |
+| `go/internal/app/` | collect, invoice, report, check, scheduler |
+| `go/internal/billing/` | energy per user and month, prices, VAT, rounding |
+| `go/internal/qrbill/` | QR-bill payload, IBAN and reference checks, formatting |
+| `go/internal/document/` | invoice and report PDFs, payment part, fonts |
+| `go/internal/zaptec/` | Zaptec API client |
+| `go/internal/store/` | PostgreSQL schema and queries |
+| `go/internal/mail/` | SMTP and dry-run output |
+| `go/internal/config/` | environment variables and their checks |
+| `dockerfiles/Dockerfile` | multi-arch image (distroless), build context `go/` |
 | `docker-compose/` | `compose.yml`, `.env.example`, `output/`, `logo/` |
 | `openshift/` | Kubernetes/OpenShift manifests (kustomize) |
 | `.github/workflows/` | `ci.yml`, `release.yml`, `deploy.yml`, `teardown.yml` |
