@@ -15,12 +15,12 @@ import (
 	"time"
 	_ "time/tzdata" // the image has no zoneinfo
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/app"
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/config"
-	"github.com/benascode/zaptec-billing-app/apps/internal/mail"
-	"github.com/benascode/zaptec-billing-app/apps/internal/store"
-	"github.com/benascode/zaptec-billing-app/apps/internal/zaptec"
+	"github.com/benascode/zaptec-billing-app/go/internal/app"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/config"
+	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/store"
+	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
 // version is set at build time (-ldflags "-X main.version=...").

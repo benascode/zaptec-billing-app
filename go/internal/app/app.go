@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/config"
-	"github.com/benascode/zaptec-billing-app/apps/internal/document"
-	"github.com/benascode/zaptec-billing-app/apps/internal/mail"
-	"github.com/benascode/zaptec-billing-app/apps/internal/zaptec"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/config"
+	"github.com/benascode/zaptec-billing-app/go/internal/document"
+	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
 // History is the Zaptec API.

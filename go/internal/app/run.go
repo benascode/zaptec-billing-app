@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/config"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/config"
 )
 
 // tick is how often Run compares the clock with the next due time. Wall

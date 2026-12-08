@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
 )
 
 // Report is the content of the annual report.

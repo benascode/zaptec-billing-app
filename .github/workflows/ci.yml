@@ -25,12 +25,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/go.mod
-          cache-dependency-path: apps/go.sum
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
       - name: go mod tidy
-        run: go -C apps mod tidy -diff
+        run: go -C go mod tidy -diff
       - name: golangci-lint
-        working-directory: apps
+        working-directory: go
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -72,14 +72,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: apps/go.mod
-          cache-dependency-path: apps/go.sum
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
       - name: go vet
-        run: go -C apps vet ./...
+        run: go -C go vet ./...
       - name: go test
         env:
           TEST_DATABASE_URL: postgres://test:test@localhost:5432/test?sslmode=disable
-        run: go -C apps test -race ./...
+        run: go -C go test -race ./...
 
   build-image:
     runs-on: ubuntu-26.04
@@ -94,7 +94,7 @@ jobs:
       - name: Build linux/amd64 and linux/arm64
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: apps
+          context: go
           file: dockerfiles/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: false

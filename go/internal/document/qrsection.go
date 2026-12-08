@@ -6,7 +6,7 @@ import (
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
 // Layout of the payment part (Style Guide QR-bill): 210 x 105 mm at the

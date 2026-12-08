@@ -1,4 +1,4 @@
-module github.com/benascode/zaptec-billing-app/apps
+module github.com/benascode/zaptec-billing-app/go
 
 go 1.27.4
 

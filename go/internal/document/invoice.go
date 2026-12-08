@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benascode/zaptec-billing-app/apps/internal/billing"
-	"github.com/benascode/zaptec-billing-app/apps/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
 // Invoice is the content of one monthly invoice.

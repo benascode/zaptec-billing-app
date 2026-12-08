@@ -9,7 +9,7 @@ within a few days.
 
 ## Scope
 
-The `zaptecctl` application (`apps/`), the container image
+The `zaptecctl` application (`go/`), the container image
 `ghcr.io/benascode/zaptec-billing-app`, the Docker Compose setup
 (`docker-compose/`), the OpenShift manifests (`openshift/`) and the CI
 workflows. Only the latest release is supported.
