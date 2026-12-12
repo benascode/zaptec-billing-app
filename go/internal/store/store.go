@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -72,6 +73,16 @@ var schema = []string{
 		number      bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
 		created_at  timestamptz NOT NULL DEFAULT now()
 	)`,
+	// Incoming payments from bank files (camt.053/054).
+	`CREATE TABLE IF NOT EXISTS payments (
+		id             text PRIMARY KEY,
+		reference      text NOT NULL,
+		amount_rappen  bigint NOT NULL,
+		booked_on      date NOT NULL,
+		debtor         text NOT NULL DEFAULT '',
+		imported_at    timestamptz NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS payments_reference ON payments (reference)`,
 	`CREATE TABLE IF NOT EXISTS reports (
 		year     integer PRIMARY KEY,
 		sent_at  timestamptz NOT NULL DEFAULT now()
@@ -241,8 +252,9 @@ func (s *Store) MarkReportSent(ctx context.Context, year int) error {
 
 // Invoiced returns the invoices recorded for periods in [from, to).
 func (s *Store) Invoiced(ctx context.Context, from, to billing.Month) ([]billing.Recorded, error) {
-	rows, err := s.pool.Query(ctx, `SELECT user_id, period, energy_kwh::text, amount_rappen
-		FROM invoices WHERE period >= $1 AND period < $2`, from.Start(time.UTC), to.Start(time.UTC))
+	rows, err := s.pool.Query(ctx, `SELECT i.user_id, i.period, i.energy_kwh::text, i.amount_rappen, i.reference,
+			COALESCE((SELECT sum(p.amount_rappen) FROM payments p WHERE i.reference <> '' AND p.reference = i.reference), 0)
+		FROM invoices i WHERE i.period >= $1 AND i.period < $2`, from.Start(time.UTC), to.Start(time.UTC))
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +264,7 @@ func (s *Store) Invoiced(ctx context.Context, from, to billing.Month) ([]billing
 		var r billing.Recorded
 		var period time.Time
 		var energy string
-		if err := rows.Scan(&r.UserID, &period, &energy, &r.Gross); err != nil {
+		if err := rows.Scan(&r.UserID, &period, &energy, &r.Gross, &r.Reference, &r.Paid); err != nil {
 			return nil, err
 		}
 		e, ok := new(big.Rat).SetString(energy)
@@ -305,4 +317,77 @@ func (s *Store) Lock(ctx context.Context, name string) (func(), error) {
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(4711002, hashtext($1))`, name)
 		conn.Release()
 	}, nil
+}
+
+// AddPayments stores payments; ones already stored (same ID) are skipped.
+// It returns how many were new.
+func (s *Store) AddPayments(ctx context.Context, payments []camt.Payment) (int, error) {
+	added := 0
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		for _, p := range payments {
+			tag, err := tx.Exec(ctx, `INSERT INTO payments (id, reference, amount_rappen, booked_on, debtor)
+				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
+				p.ID, p.Reference, p.Amount, p.BookedOn, p.Debtor)
+			if err != nil {
+				return err
+			}
+			added += int(tag.RowsAffected())
+		}
+		return nil
+	})
+	return added, err
+}
+
+// InvoiceStatus is a sent invoice with a reference and what was paid.
+type InvoiceStatus struct {
+	UserID, UserEmail, Reference string
+	Period                       billing.Month
+	Gross, Paid                  int64
+}
+
+// Unpaid returns the invoices with a reference that are not paid exactly
+// (open, partly paid or overpaid), oldest first.
+func (s *Store) Unpaid(ctx context.Context) ([]InvoiceStatus, error) {
+	rows, err := s.pool.Query(ctx, `SELECT i.user_id, i.user_email, i.reference, i.period, i.amount_rappen,
+			COALESCE(sum(p.amount_rappen), 0) AS paid
+		FROM invoices i LEFT JOIN payments p ON p.reference = i.reference
+		WHERE i.reference <> ''
+		GROUP BY i.user_id, i.user_email, i.reference, i.period, i.amount_rappen
+		HAVING COALESCE(sum(p.amount_rappen), 0) <> i.amount_rappen
+		ORDER BY i.period, i.user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InvoiceStatus
+	for rows.Next() {
+		var x InvoiceStatus
+		var period time.Time
+		if err := rows.Scan(&x.UserID, &x.UserEmail, &x.Reference, &period, &x.Gross, &x.Paid); err != nil {
+			return nil, err
+		}
+		x.Period = billing.Month{Year: period.Year(), Month: period.Month()}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// Unmatched returns the payments whose reference belongs to no invoice.
+func (s *Store) Unmatched(ctx context.Context) ([]camt.Payment, error) {
+	rows, err := s.pool.Query(ctx, `SELECT p.id, p.reference, p.amount_rappen, p.booked_on, p.debtor
+		FROM payments p WHERE NOT EXISTS (SELECT 1 FROM invoices i WHERE i.reference = p.reference)
+		ORDER BY p.booked_on, p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []camt.Payment
+	for rows.Next() {
+		p := camt.Payment{Currency: "CHF"}
+		if err := rows.Scan(&p.ID, &p.Reference, &p.Amount, &p.BookedOn, &p.Debtor); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

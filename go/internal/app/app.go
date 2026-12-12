@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"regexp"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/document"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -32,6 +35,9 @@ type Store interface {
 	InvoiceSent(ctx context.Context, userID string, period billing.Month) (bool, error)
 	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64, reference string) error
 	CustomerNumber(ctx context.Context, userID string) (int64, error)
+	AddPayments(ctx context.Context, payments []camt.Payment) (int, error)
+	Unpaid(ctx context.Context) ([]store.InvoiceStatus, error)
+	Unmatched(ctx context.Context) ([]camt.Payment, error)
 	ReportSent(ctx context.Context, year int) (bool, error)
 	MarkReportSent(ctx context.Context, year int) error
 	Invoiced(ctx context.Context, from, to billing.Month) ([]billing.Recorded, error)
@@ -285,14 +291,24 @@ func (a *App) Report(ctx context.Context, year int) error {
 		return fmt.Errorf("render report: %w", err)
 	}
 	total := new(big.Rat)
+	var open int64
 	for _, u := range users {
 		total.Add(total, u.TotalEnergy)
+		for _, m := range u.Months {
+			if m.Paid != nil && *m.Paid < m.Cost.Gross {
+				open += m.Cost.Gross - *m.Paid
+			}
+		}
+	}
+	openText := ""
+	if open > 0 {
+		openText = fmt.Sprintf(" Noch nicht bezahlt: CHF %s.", billing.CHFGrouped(open))
 	}
 	msg := mail.Message{
 		To:      []string{a.Cfg.Report.To},
 		Subject: fmt.Sprintf("Jahresbericht Ladestationen %d", year),
-		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).\n\nFreundliche Grüsse\n%s\n",
-			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), a.Cfg.Billing.Signature),
+		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).%s\n\nFreundliche Grüsse\n%s\n",
+			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), openText, a.Cfg.Billing.Signature),
 		Attachments: []mail.Attachment{{Name: fmt.Sprintf("Jahresbericht-%d.pdf", year), Data: pdf}},
 	}
 	if err := a.Mail.Send(ctx, msg); err != nil {
@@ -305,6 +321,35 @@ func (a *App) Report(ctx context.Context, year int) error {
 	}
 	a.log().Info(a.done("annual report"), "year", year, "users", len(users))
 	return nil
+}
+
+// ImportPayments reads one camt.053/054 file and stores its payments. It
+// returns the file content and how many payments were new.
+func (a *App) ImportPayments(ctx context.Context, r io.Reader) (camt.Result, int, error) {
+	res, err := camt.Parse(r)
+	if err != nil {
+		return camt.Result{}, 0, err
+	}
+	added, err := a.Store.AddPayments(ctx, res.Payments)
+	if err != nil {
+		return camt.Result{}, 0, fmt.Errorf("store payments: %w", err)
+	}
+	a.log().Info("payments imported", "payments", len(res.Payments), "new", added, "skipped", len(res.Skipped))
+	return res, added, nil
+}
+
+// OpenItems returns the invoices that are not paid exactly and the
+// payments that match no invoice.
+func (a *App) OpenItems(ctx context.Context) ([]store.InvoiceStatus, []camt.Payment, error) {
+	unpaid, err := a.Store.Unpaid(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read unpaid invoices: %w", err)
+	}
+	unmatched, err := a.Store.Unmatched(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read unmatched payments: %w", err)
+	}
+	return unpaid, unmatched, nil
 }
 
 // done names the outcome of a send for the log.

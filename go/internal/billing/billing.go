@@ -184,6 +184,7 @@ type MonthlyRow struct {
 	Month     Month
 	EnergyKWh *big.Rat
 	Cost      Amount
+	Paid      *int64 // Rappen received; nil when not invoiced with a reference
 }
 
 // UserYear is one user's monthly breakdown and totals for a year.
@@ -203,6 +204,8 @@ type Recorded struct {
 	Period    Month
 	EnergyKWh *big.Rat
 	Gross     int64
+	Reference string // empty for invoices sent before references existed
+	Paid      int64  // Rappen received with Reference
 }
 
 // Yearly groups the sessions of one year by user and month. Months that
@@ -247,6 +250,10 @@ func Yearly(sessions []Session, recorded []Recorded, t Tariff, loc *time.Locatio
 			row := MonthlyRow{Month: m}
 			if r, ok := invoiced[k]; ok {
 				row.EnergyKWh, row.Cost = r.EnergyKWh, t.Split(r.Gross)
+				if r.Reference != "" {
+					paid := r.Paid
+					row.Paid = &paid
+				}
 			} else {
 				bill, err := t.Bill(byMonth[k])
 				if err != nil {
