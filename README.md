@@ -197,7 +197,7 @@ values (the SIX sample payee).
 | `INVOICE_DAY`, `INVOICE_TIME` | | `1`, `06:00` | `run` only (CronJob: `openshift/cronjobs.yml`) |
 | `REPORT_TIME` | | `07:00` | `run` only, on 1 January |
 | `TZ` | | `Europe/Zurich` | months and schedule |
-| `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing |
+| `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing; records no invoice, but assigns customer numbers (they are kept for the real run) |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
 | `ZAPTEC_BILLING_VERSION` | | `1.0.1` | image tag used by `docker-compose/compose.yml` |
@@ -261,7 +261,10 @@ oc run zaptec-payments --rm -i --restart=Never --image="$image" \
 
 Only booked credits in CHF with a structured reference count; reversals,
 pending entries, other currencies and payments without a reference are
-listed as skipped. Invoices sent before references existed are not
+listed as skipped. Import either the camt.054 or the camt.053 files of an
+account, not both: the bank may give the same payment different
+references in the two, and it would count twice (`payments open` then
+shows the invoice as overpaid). Invoices sent before references existed are not
 tracked.
 
 ## Deployment to OpenShift
@@ -450,7 +453,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 cd go
 go test ./...                       # store tests need TEST_DATABASE_URL
 TEST_DATABASE_URL=postgres://test:test@localhost:5432/test?sslmode=disable go test ./internal/store
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
 DOCUMENT_OUT=/tmp go test -run 'TestRender(Invoice|Report)$' ./internal/document   # sample PDFs
 cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 ```

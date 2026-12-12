@@ -418,7 +418,7 @@ func (r *reader) list(oneKey, listKey string) []string {
 	if one != "" {
 		return []string{one}
 	}
-	out := strings.FieldsFunc(many, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+	out := splitList(many)
 	for i, v := range out {
 		if slices.Contains(out[:i], v) {
 			r.fail(listKey, fmt.Errorf("%s appears twice", v))
@@ -440,7 +440,7 @@ func (r *reader) language(key string) i18n.T {
 // spaces.
 func (r *reader) userLanguages(key string) map[string]i18n.T {
 	out := map[string]i18n.T{}
-	for _, e := range strings.FieldsFunc(r.str(key, ""), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+	for _, e := range splitList(r.str(key, "")) {
 		addr, lang, ok := strings.Cut(e, "=")
 		if !ok || !strings.Contains(addr, "@") {
 			r.fail(key, fmt.Errorf("%q: want address=language", e))
@@ -463,9 +463,6 @@ func (c *Config) LanguageFor(email string) i18n.T {
 	}
 	return c.Billing.Language
 }
-
-// maxPricesPerMonth is how many price lines fit on one invoice.
-const maxPricesPerMonth = 3
 
 // prices reads either one flat price (flatKey) or a schedule (scheduleKey)
 // of "YYYY-MM-DD=price" entries, separated by commas or spaces; a price
@@ -490,7 +487,7 @@ func (r *reader) prices(flatKey, scheduleKey string, loc *time.Location) []billi
 	}
 	var out []billing.Price
 	perMonth := map[string]int{}
-	for _, e := range strings.FieldsFunc(schedule, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+	for _, e := range splitList(schedule) {
 		day, price, ok := strings.Cut(e, "=")
 		from, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(day), loc)
 		if !ok || err != nil {
@@ -514,12 +511,17 @@ func (r *reader) prices(flatKey, scheduleKey string, loc *time.Location) []billi
 		if perMonth[m] == 0 && p.From.Day() > 1 && i > 0 {
 			perMonth[m]++ // the previous price still applies at the start of the month
 		}
-		if perMonth[m]++; perMonth[m] > maxPricesPerMonth {
-			r.fail(scheduleKey, fmt.Errorf("more than %d prices in %s do not fit on one invoice", maxPricesPerMonth, m))
+		if perMonth[m]++; perMonth[m] > billing.MaxLines {
+			r.fail(scheduleKey, fmt.Errorf("more than %d prices in %s do not fit on one invoice", billing.MaxLines, m))
 			return nil
 		}
 	}
 	return out
+}
+
+// splitList splits a setting at commas, spaces and tabs.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
 }
 
 func (r *reader) clock(key string, def Clock) Clock {

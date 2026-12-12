@@ -386,7 +386,7 @@ func TestReportUsesInvoicedAmounts(t *testing.T) {
 	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
 	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
 	// Anna was billed 15 kWh / CHF 4.90 in November; the tariff changed since.
-	a.Cfg.Billing.Tariff = billing.Flat(rat("1"), rat("8.1"))
+	a.Cfg.Billing.Tariff = billing.Tariff{Prices: []billing.Price{{PerKWh: rat("1")}}, VATPercent: rat("8.1")}
 	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("14"), Gross: 490}}
 	if err := a.Report(context.Background(), 2026); err != nil {
 		t.Fatal(err)

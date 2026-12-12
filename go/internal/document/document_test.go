@@ -20,7 +20,7 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = billing.Flat(rat("0.3277"), rat("8.1"))
+var tariff = billing.Tariff{Prices: []billing.Price{{PerKWh: rat("0.3277")}}, VATPercent: rat("8.1")}
 
 func sampleInvoice() Invoice {
 	bill, err := tariff.Bill([]billing.Session{{ID: "s", EndedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), EnergyKWh: rat("152.346")}})

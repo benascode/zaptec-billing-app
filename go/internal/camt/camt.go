@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // MaxSize is the largest file accepted (bank files are far smaller).
@@ -116,8 +117,8 @@ func (res *Result) skip(format string, args ...any) {
 
 func (res *Result) add(i int, e entry) {
 	name := fmt.Sprintf("entry %d", i+1)
-	if e.AcctSvcrRef != "" {
-		name += " (" + e.AcctSvcrRef + ")"
+	if ref := clean(e.AcctSvcrRef, 35); ref != "" {
+		name += " (" + ref + ")"
 	}
 	switch {
 	case e.CdtDbtInd != "CRDT":
@@ -126,7 +127,7 @@ func (res *Result) add(i int, e entry) {
 		res.skip("%s: reversal", name)
 		return
 	}
-	if st := strings.TrimSpace(e.Sts.Cd + e.Sts.Text); st != "" && st != "BOOK" {
+	if st := clean(e.Sts.Cd+e.Sts.Text, 4); st != "" && st != "BOOK" {
 		res.skip("%s: status %s, not booked", name, st)
 		return
 	}
@@ -160,7 +161,7 @@ func (res *Result) add(i int, e entry) {
 			amt = &e.Amt
 		}
 		if amt.Ccy != "CHF" {
-			res.skip("%s: currency %s", tname, amt.Ccy)
+			res.skip("%s: currency %s", tname, clean(amt.Ccy, 3))
 			continue
 		}
 		rappen, err := parseAmount(amt.Value)
@@ -173,15 +174,19 @@ func (res *Result) add(i int, e entry) {
 			ref = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.Refs[0]), " ", ""))
 		}
 		if ref == "" {
-			res.skip("%s: CHF %s without a reference", tname, strings.TrimSpace(amt.Value))
+			res.skip("%s: CHF %s without a reference", tname, billingAmount(rappen))
 			continue
 		}
-		debtor := strings.TrimSpace(t.Debtor + t.DebtorPty)
-		id := t.AcctSvcrRef
+		if len(ref) > maxRef || strings.Trim(ref, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+			res.skip("%s: reference is not a QR or creditor reference", tname)
+			continue
+		}
+		debtor := clean(t.Debtor+t.DebtorPty, 140)
+		id := clean(t.AcctSvcrRef, 35)
 		switch {
 		case id != "":
-		case e.AcctSvcrRef != "":
-			id = fmt.Sprintf("%s/%d", e.AcctSvcrRef, j+1)
+		case clean(e.AcctSvcrRef, 35) != "":
+			id = fmt.Sprintf("%s/%d", clean(e.AcctSvcrRef, 35), j+1)
 		default:
 			// No bank reference: the same fields in the same position give
 			// the same ID, so a file imported twice is not counted twice.
@@ -194,6 +199,29 @@ func (res *Result) add(i int, e entry) {
 			Currency: amt.Ccy, BookedOn: booked, Debtor: debtor})
 	}
 }
+
+// maxRef is the longest reference ISO 20022 allows.
+const maxRef = 35
+
+// clean removes control and format characters (a payer's name must not
+// carry terminal escape sequences into "payments open") and cuts s to n
+// characters.
+func clean(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n])
+	}
+	return s
+}
+
+// billingAmount formats Rappen as "12.30".
+func billingAmount(rappen int64) string { return fmt.Sprintf("%d.%02d", rappen/100, rappen%100) }
 
 func parseDate(d date) (time.Time, error) {
 	if s := strings.TrimSpace(d.Dt); s != "" {

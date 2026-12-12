@@ -28,9 +28,6 @@ type Invoice struct {
 	Text       i18n.T // language of the invoice
 }
 
-// maxLines is how many price lines fit above the payment part.
-const maxLines = 3
-
 // MonthName returns the name of a month and its year in the language of t.
 func MonthName(t i18n.T, m billing.Month) string { return t.Month(m.Year, m.Month) }
 
@@ -64,8 +61,8 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	c.textRight(cols[3]-2, y+2, t.S("invoice.col.amount"))
 	c.pdf.SetTextColor(0, 0, 0)
 
-	if n := len(inv.Bill.Lines); n == 0 || n > maxLines {
-		return nil, fmt.Errorf("invoice with %d price lines (1 to %d fit)", n, maxLines)
+	if n := len(inv.Bill.Lines); n == 0 || n > billing.MaxLines {
+		return nil, fmt.Errorf("invoice with %d price lines (1 to %d fit)", n, billing.MaxLines)
 	}
 	y += 11
 	c.font(false, 10)

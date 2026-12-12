@@ -82,3 +82,26 @@ func TestParseAmount(t *testing.T) {
 		}
 	}
 }
+
+func TestHostileFields(t *testing.T) {
+	doc := `<Document><BkToCstmrDbtCdtNtfctn><Ntfctn><Ntry><Amt Ccy="CHF">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+<BookgDt><Dt>2026-12-04</Dt></BookgDt><AcctSvcrRef>E&#x9b;31m</AcctSvcrRef><NtryDtls>
+<TxDtls><Amt Ccy="CHF">0.60</Amt><RltdPties><Dbtr><Nm>Eve&#x9b;2J&#x202e;txt.exe&#x200e;</Nm></Dbtr></RltdPties><RmtInf><Strd><CdtrRefInf><Ref>RF18539007547034</Ref></CdtrRefInf></Strd></RmtInf></TxDtls>
+<TxDtls><Amt Ccy="CHF">0.40</Amt><RmtInf><Strd><CdtrRefInf><Ref>RF18;DROP</Ref></CdtrRefInf></Strd></RmtInf></TxDtls>
+</NtryDtls></Ntry></Ntfctn></BkToCstmrDbtCdtNtfctn></Document>`
+	res, err := Parse(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Payments) != 1 || res.Payments[0].Debtor != "Eve2Jtxt.exe" || res.Payments[0].ID != "E31m/1" {
+		t.Errorf("payments %+v", res.Payments)
+	}
+	if len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0], "not a QR or creditor reference") {
+		t.Errorf("skipped %q", res.Skipped)
+	}
+	for _, s := range append(res.Skipped, res.Payments[0].Debtor, res.Payments[0].ID) {
+		if strings.ContainsAny(s, "\u009b\u202e\u200e") {
+			t.Errorf("control character left in %q", s)
+		}
+	}
+}
