@@ -6,14 +6,17 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -45,6 +48,8 @@ type fakeStore struct {
 	locked   bool
 	refs     map[string]string // user+period -> reference
 	numbers  map[string]int64
+	payments []camt.Payment
+	unpaid   []store.InvoiceStatus
 }
 
 func newStore() *fakeStore {
@@ -88,6 +93,15 @@ func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billin
 	s.refs[u.UserID+p.String()] = ref
 	return nil
 }
+
+func (s *fakeStore) AddPayments(_ context.Context, ps []camt.Payment) (int, error) {
+	s.payments = append(s.payments, ps...)
+	return len(ps), nil
+}
+
+func (s *fakeStore) Unpaid(context.Context) ([]store.InvoiceStatus, error) { return s.unpaid, nil }
+
+func (s *fakeStore) Unmatched(context.Context) ([]camt.Payment, error) { return s.payments, nil }
 
 func (s *fakeStore) CustomerNumber(_ context.Context, user string) (int64, error) {
 	if s.numbers[user] == 0 {
@@ -436,5 +450,38 @@ func TestInvoiceReferences(t *testing.T) {
 		t.Errorf("creditor reference %q", ref)
 	} else if err := qrbill.ValidateCreditorReference(ref); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestImportPayments(t *testing.T) {
+	a, _, st, _ := newApp(t, nil)
+	f, err := os.Open("../camt/testdata/camt054.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	res, added, err := a.ImportPayments(context.Background(), f)
+	if err != nil || added != 2 || len(res.Skipped) != 2 || len(st.payments) != 2 {
+		t.Errorf("import: %d new, %d skipped, %v", added, len(res.Skipped), err)
+	}
+	if _, _, err := a.ImportPayments(context.Background(), strings.NewReader("<x/>")); err == nil {
+		t.Error("not a camt file: no error")
+	}
+	st.unpaid = []store.InvoiceStatus{{UserID: "anna"}}
+	unpaid, unmatched, err := a.OpenItems(context.Background())
+	if err != nil || len(unpaid) != 1 || len(unmatched) != 2 {
+		t.Errorf("open items %v %v %v", unpaid, unmatched, err)
+	}
+}
+
+func TestReportShowsOpenAmount(t *testing.T) {
+	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
+	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
+	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("15"), Gross: 490, Reference: "RF10000004202611", Paid: 200}}
+	if err := a.Report(context.Background(), 2026); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.sent[0].Body, "Noch nicht bezahlt: CHF 2.90.") {
+		t.Errorf("body %q", m.sent[0].Body)
 	}
 }

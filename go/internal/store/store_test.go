@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -35,7 +36,7 @@ func open(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	for _, tbl := range []string{"charge_sessions", "invoices", "reports", "customers"} {
+	for _, tbl := range []string{"charge_sessions", "invoices", "reports", "customers", "payments"} {
 		if _, err := s.pool.Exec(ctx, "TRUNCATE "+tbl); err != nil {
 			t.Fatal(err)
 		}
@@ -140,5 +141,60 @@ func TestRecords(t *testing.T) {
 	}
 	if sent, _ := s.ReportSent(ctx, 2026); !sent {
 		t.Error("report not recorded")
+	}
+}
+
+func TestPayments(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	nov, dec := billing.Month{Year: 2026, Month: time.November}, billing.Month{Year: 2026, Month: time.December}
+	for _, inv := range []struct {
+		user  string
+		p     billing.Month
+		gross int64
+		ref   string
+	}{{"u1", nov, 400, "R1"}, {"u2", nov, 395, "R2"}, {"u3", nov, 500, "R3"}, {"u1", dec, 600, "R4"}, {"u4", nov, 100, ""}} {
+		if err := s.MarkInvoiceSent(ctx, billing.Usage{UserID: inv.user, EnergyKWh: rat("1")}, inv.p, inv.gross, inv.ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	ps := []camt.Payment{
+		{ID: "a", Reference: "R1", Amount: 400, BookedOn: day}, // exact
+		{ID: "b", Reference: "R2", Amount: 200, BookedOn: day}, // partly
+		{ID: "c", Reference: "R3", Amount: 300, BookedOn: day}, // two payments, overpaid
+		{ID: "d", Reference: "R3", Amount: 300, BookedOn: day},
+		{ID: "e", Reference: "RX", Amount: 50, BookedOn: day, Debtor: "X"}, // no invoice
+	}
+	if n, err := s.AddPayments(ctx, ps); err != nil || n != 5 {
+		t.Fatalf("add: %d, %v", n, err)
+	}
+	if n, err := s.AddPayments(ctx, ps); err != nil || n != 0 {
+		t.Errorf("add again: %d, %v", n, err)
+	}
+	unpaid, err := s.Unpaid(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, x := range unpaid {
+		got[x.Reference] = x.Paid
+	}
+	// R1 paid exactly, the invoice without reference is not tracked.
+	if len(unpaid) != 3 || got["R2"] != 200 || got["R3"] != 600 || got["R4"] != 0 {
+		t.Errorf("unpaid %+v", unpaid)
+	}
+	un, err := s.Unmatched(ctx)
+	if err != nil || len(un) != 1 || un[0].ID != "e" || un[0].Debtor != "X" {
+		t.Errorf("unmatched %+v, %v", un, err)
+	}
+	rec, err := s.Invoiced(ctx, nov, billing.Month{Year: 2027, Month: time.January})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rec {
+		if r.UserID == "u3" && r.Paid != 600 || r.UserID == "u4" && (r.Paid != 0 || r.Reference != "") {
+			t.Errorf("recorded %+v", r)
+		}
 	}
 }

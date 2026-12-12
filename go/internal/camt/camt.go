@@ -1,0 +1,221 @@
+// Package camt reads incoming payments from ISO 20022 bank files: camt.054
+// (debit/credit notification) and camt.053 (statement), any version. Only
+// booked credits with a structured creditor reference (QR reference or
+// creditor reference) count; everything else is reported as skipped.
+package camt
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// MaxSize is the largest file accepted (bank files are far smaller).
+const MaxSize = 64 << 20
+
+// Payment is one incoming payment.
+type Payment struct {
+	ID        string    // bank reference of the transaction, or a hash of its fields
+	Reference string    // QR or creditor reference, without spaces
+	Amount    int64     // Rappen
+	Currency  string    // ISO 4217
+	BookedOn  time.Time // booking date (00:00 UTC)
+	Debtor    string    // name of the payer, if the bank sends it
+}
+
+// Result is the content of one file.
+type Result struct {
+	Payments []Payment
+	Skipped  []string // why entries or transactions were left out
+}
+
+type amount struct {
+	Value string `xml:",chardata"`
+	Ccy   string `xml:"Ccy,attr"`
+}
+
+type date struct {
+	Dt   string `xml:"Dt"`
+	DtTm string `xml:"DtTm"`
+}
+
+type status struct {
+	Text string `xml:",chardata"` // camt.05x.001.04 and older
+	Cd   string `xml:"Cd"`        // .08 and newer
+}
+
+type tx struct {
+	AcctSvcrRef string   `xml:"Refs>AcctSvcrRef"`
+	Amt         *amount  `xml:"Amt"`
+	TxAmt       *amount  `xml:"AmtDtls>TxAmt>Amt"`
+	CdtDbtInd   string   `xml:"CdtDbtInd"`
+	Refs        []string `xml:"RmtInf>Strd>CdtrRefInf>Ref"`
+	Debtor      string   `xml:"RltdPties>Dbtr>Nm"`
+	DebtorPty   string   `xml:"RltdPties>Dbtr>Pty>Nm"`
+}
+
+type entry struct {
+	Amt         amount `xml:"Amt"`
+	CdtDbtInd   string `xml:"CdtDbtInd"`
+	RvslInd     bool   `xml:"RvslInd"`
+	Sts         status `xml:"Sts"`
+	BookgDt     date   `xml:"BookgDt"`
+	ValDt       date   `xml:"ValDt"`
+	AcctSvcrRef string `xml:"AcctSvcrRef"`
+	Txs         []tx   `xml:"NtryDtls>TxDtls"`
+}
+
+type document struct {
+	Notifications []struct {
+		Entries []entry `xml:"Ntry"`
+	} `xml:"BkToCstmrDbtCdtNtfctn>Ntfctn"`
+	Statements []struct {
+		Entries []entry `xml:"Ntry"`
+	} `xml:"BkToCstmrStmt>Stmt"`
+}
+
+// Parse reads one camt.053 or camt.054 file.
+func Parse(r io.Reader) (Result, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
+	if err != nil {
+		return Result{}, err
+	}
+	if len(data) > MaxSize {
+		return Result{}, fmt.Errorf("file larger than %d MiB", MaxSize>>20)
+	}
+	var doc document
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		return Result{}, fmt.Errorf("not a camt file: %w", err)
+	}
+	var entries []entry
+	for _, n := range doc.Notifications {
+		entries = append(entries, n.Entries...)
+	}
+	for _, s := range doc.Statements {
+		entries = append(entries, s.Entries...)
+	}
+	if len(doc.Notifications) == 0 && len(doc.Statements) == 0 {
+		return Result{}, errors.New("not a camt.053 or camt.054 file (no statement or notification)")
+	}
+	var res Result
+	for i, e := range entries {
+		res.add(i, e)
+	}
+	return res, nil
+}
+
+func (res *Result) skip(format string, args ...any) {
+	res.Skipped = append(res.Skipped, fmt.Sprintf(format, args...))
+}
+
+func (res *Result) add(i int, e entry) {
+	name := fmt.Sprintf("entry %d", i+1)
+	if e.AcctSvcrRef != "" {
+		name += " (" + e.AcctSvcrRef + ")"
+	}
+	switch {
+	case e.CdtDbtInd != "CRDT":
+		return // outgoing payments are of no interest
+	case e.RvslInd:
+		res.skip("%s: reversal", name)
+		return
+	}
+	if st := strings.TrimSpace(e.Sts.Cd + e.Sts.Text); st != "" && st != "BOOK" {
+		res.skip("%s: status %s, not booked", name, st)
+		return
+	}
+	booked, err := parseDate(e.BookgDt)
+	if err != nil {
+		if booked, err = parseDate(e.ValDt); err != nil {
+			res.skip("%s: no booking date", name)
+			return
+		}
+	}
+	txs := e.Txs
+	if len(txs) == 0 {
+		// Without details the entry has no reference.
+		res.skip("%s: no transaction details", name)
+		return
+	}
+	for j, t := range txs {
+		tname := fmt.Sprintf("%s, transaction %d", name, j+1)
+		if t.CdtDbtInd != "" && t.CdtDbtInd != "CRDT" {
+			continue
+		}
+		amt := t.Amt
+		if amt == nil {
+			amt = t.TxAmt
+		}
+		if amt == nil {
+			if len(txs) > 1 {
+				res.skip("%s: no amount", tname)
+				continue
+			}
+			amt = &e.Amt
+		}
+		if amt.Ccy != "CHF" {
+			res.skip("%s: currency %s", tname, amt.Ccy)
+			continue
+		}
+		rappen, err := parseAmount(amt.Value)
+		if err != nil {
+			res.skip("%s: %v", tname, err)
+			continue
+		}
+		ref := ""
+		if len(t.Refs) > 0 {
+			ref = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.Refs[0]), " ", ""))
+		}
+		if ref == "" {
+			res.skip("%s: CHF %s without a reference", tname, strings.TrimSpace(amt.Value))
+			continue
+		}
+		debtor := strings.TrimSpace(t.Debtor + t.DebtorPty)
+		id := t.AcctSvcrRef
+		switch {
+		case id != "":
+		case e.AcctSvcrRef != "":
+			id = fmt.Sprintf("%s/%d", e.AcctSvcrRef, j+1)
+		default:
+			// No bank reference: the same fields in the same position give
+			// the same ID, so a file imported twice is not counted twice.
+			sum := sha256.Sum256([]byte(strings.Join([]string{
+				booked.Format(time.DateOnly), strconv.FormatInt(rappen, 10), ref, debtor,
+				strconv.Itoa(i), strconv.Itoa(j)}, "\x00")))
+			id = "sha256:" + hex.EncodeToString(sum[:16])
+		}
+		res.Payments = append(res.Payments, Payment{ID: id, Reference: ref, Amount: rappen,
+			Currency: amt.Ccy, BookedOn: booked, Debtor: debtor})
+	}
+}
+
+func parseDate(d date) (time.Time, error) {
+	if s := strings.TrimSpace(d.Dt); s != "" {
+		return time.Parse(time.DateOnly, s)
+	}
+	if s := strings.TrimSpace(d.DtTm); len(s) >= 10 {
+		return time.Parse(time.DateOnly, s[:10])
+	}
+	return time.Time{}, errors.New("no date")
+}
+
+// parseAmount turns "1234.5" into 123450 Rappen.
+func parseAmount(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	whole, frac, _ := strings.Cut(s, ".")
+	if whole == "" || len(frac) > 2 || strings.Trim(whole+frac, "0123456789") != "" || len(whole) > 12 {
+		return 0, fmt.Errorf("amount %q: not a positive amount with at most two decimals", s)
+	}
+	frac += strings.Repeat("0", 2-len(frac))
+	n, err := strconv.ParseInt(whole+frac, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("amount %q: not a positive amount", s)
+	}
+	return n, nil
+}
