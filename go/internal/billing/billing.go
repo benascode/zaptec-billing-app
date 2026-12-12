@@ -17,8 +17,12 @@ type Session struct {
 	UserID    string
 	UserName  string
 	UserEmail string
-	EndedAt   time.Time
-	EnergyKWh *big.Rat
+	// Installation of the charger; invoices show the name when a user
+	// charged at more than one.
+	InstallationID   string
+	InstallationName string
+	EndedAt          time.Time
+	EnergyKWh        *big.Rat
 }
 
 // Usage is the energy one user charged in a period. Name and e-mail are
@@ -70,6 +74,19 @@ func ParseMonth(s string) (Month, error) {
 		return Month{}, fmt.Errorf("month %q: want YYYY-MM", s)
 	}
 	return Month{t.Year(), t.Month()}, nil
+}
+
+// Unassigned counts the sessions without a user and their energy; they
+// cannot be billed.
+func Unassigned(sessions []Session) (int, *big.Rat) {
+	n, kwh := 0, new(big.Rat)
+	for _, s := range sessions {
+		if s.UserID == "" && s.EnergyKWh != nil {
+			n++
+			kwh.Add(kwh, s.EnergyKWh)
+		}
+	}
+	return n, kwh
 }
 
 // SumByUser adds up the energy per user. Sessions without a user are

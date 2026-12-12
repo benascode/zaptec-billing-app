@@ -1,11 +1,11 @@
 package document
 
 import (
-	"fmt"
 	"math/big"
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 )
 
 // Report is the content of the annual report.
@@ -15,12 +15,14 @@ type Report struct {
 	Year     int
 	Date     time.Time
 	Users    []billing.UserYear
+	Text     i18n.T // language of the report
 }
 
 // RenderReport returns the annual report as a PDF: per user one table of
 // the monthly energy and costs (VAT included) with the year's total.
 func RenderReport(r Report) ([]byte, error) {
-	heading := fmt.Sprintf("Ladestationen – Jahresbericht %d", r.Year)
+	t := r.Text
+	heading := t.F("report.heading", r.Year)
 	c := newCanvas(heading, r.Date)
 	const left, right, bottom = 20.0, pageW - 20, pageH - 20
 	const rowH = 7.0
@@ -36,7 +38,7 @@ func RenderReport(r Report) ([]byte, error) {
 		if sub != "" {
 			sub += " · "
 		}
-		c.textRight(right, 21, sub+"erstellt am "+r.Date.Format("02.01.2006"))
+		c.textRight(right, 21, sub+t.F("report.created", r.Date.Format("02.01.2006")))
 		return 34
 	}
 	y := header()
@@ -56,7 +58,7 @@ func RenderReport(r Report) ([]byte, error) {
 
 	if len(r.Users) == 0 {
 		c.font(false, 10)
-		c.text(left, y, fmt.Sprintf("Keine Ladevorgänge im Jahr %d.", r.Year))
+		c.text(left, y, t.F("report.empty", r.Year))
 	}
 	sumEnergy := new(big.Rat)
 	var sumGross, sumPaid int64
@@ -73,7 +75,7 @@ func RenderReport(r Report) ([]byte, error) {
 		y += rowH
 		c.fillRect(left, y, right-left, rowH, 225, 227, 230)
 		c.pdf.SetTextColor(0, 0, 0)
-		cell([]string{"Monat", "kWh", "Betrag CHF", "Bezahlt CHF"}, true)
+		cell([]string{t.S("report.col.month"), t.S("report.col.kwh"), t.S("report.col.amount"), t.S("report.col.paid")}, true)
 		y += rowH
 		var paid int64
 		for _, m := range u.Months {
@@ -82,12 +84,12 @@ func RenderReport(r Report) ([]byte, error) {
 				p = billing.CHFGrouped(*m.Paid)
 				paid += *m.Paid
 			}
-			cell([]string{MonthName(m.Month), billing.KWh(m.EnergyKWh, 3), billing.CHFGrouped(m.Cost.Gross), p}, false)
+			cell([]string{MonthName(t, m.Month), billing.KWh(m.EnergyKWh, 3), billing.CHFGrouped(m.Cost.Gross), p}, false)
 			y += rowH
 		}
 		c.pdf.SetStrokeColor(0, 0, 0)
 		c.line(left, y, right, y, 0.3)
-		cell([]string{"Total", billing.KWh(u.TotalEnergy, 3), billing.CHFGrouped(u.TotalGross), billing.CHFGrouped(paid)}, true)
+		cell([]string{t.S("report.total"), billing.KWh(u.TotalEnergy, 3), billing.CHFGrouped(u.TotalGross), billing.CHFGrouped(paid)}, true)
 		y += rowH + 5
 		sumEnergy.Add(sumEnergy, u.TotalEnergy)
 		sumGross += u.TotalGross
@@ -96,7 +98,7 @@ func RenderReport(r Report) ([]byte, error) {
 	if len(r.Users) > 1 {
 		newPageIfNeeded(rowH * 2)
 		c.line(left, y, right, y, 0.6)
-		cell([]string{"Gesamttotal", billing.KWh(sumEnergy, 3), billing.CHFGrouped(sumGross), billing.CHFGrouped(sumPaid)}, true)
+		cell([]string{t.S("report.grand_total"), billing.KWh(sumEnergy, 3), billing.CHFGrouped(sumGross), billing.CHFGrouped(sumPaid)}, true)
 	}
 	return c.bytes()
 }

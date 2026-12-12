@@ -77,9 +77,29 @@ func TestSessions(t *testing.T) {
 	if n, _ := s.Upsert(ctx, []zaptec.Session{{ID: "b", Invalid: true}}); n != 1 {
 		t.Errorf("void removed %d rows", n)
 	}
-	latest, err := s.LatestEnd(ctx)
+	latest, err := s.LatestEnd(ctx, "")
 	if err != nil || !latest.Equal(end) {
 		t.Errorf("latest %v, %v", latest, err)
+	}
+	// Sessions of another installation have their own newest end.
+	other := []zaptec.Session{{ID: "x", UserID: "u2", InstallationID: "inst-2", InstallationName: "Nord", EndedAt: end.Add(-time.Hour), EnergyKWh: rat("2")}}
+	if n, err := s.Upsert(ctx, other); err != nil || n != 1 {
+		t.Fatalf("upsert other: %d, %v", n, err)
+	}
+	if l, _ := s.LatestEnd(ctx, "inst-2"); !l.Equal(end.Add(-time.Hour)) {
+		t.Errorf("latest inst-2 %v", l)
+	}
+	// Re-collected with its installation, an old session is updated.
+	in[0].InstallationID = "inst-1"
+	if n, _ := s.Upsert(ctx, in[:1]); n != 1 {
+		t.Errorf("installation update wrote %d rows", n)
+	}
+	if l, _ := s.LatestEnd(ctx, ""); !l.IsZero() {
+		t.Errorf("latest without installation %v", l)
+	}
+	all, err := s.Sessions(ctx, end.Add(-2*time.Hour), end.Add(time.Hour))
+	if err != nil || len(all) != 2 || all[0].InstallationName != "Nord" || all[1].InstallationID != "inst-1" {
+		t.Errorf("sessions with installation %+v, %v", all, err)
 	}
 	got, err := s.Sessions(ctx, end, end.Add(time.Hour))
 	if err != nil || len(got) != 1 || got[0].EnergyKWh.Cmp(rat("12.5")) != 0 || got[0].UserEmail != "a@example.com" {

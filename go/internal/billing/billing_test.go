@@ -14,7 +14,7 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = Flat(rat("0.3277"), rat("8.1"))
+var tariff = Tariff{Prices: []Price{{PerKWh: rat("0.3277")}}, VATPercent: rat("8.1")}
 
 // cost bills energy as one session.
 func cost(t *testing.T, energy string) Amount {
@@ -247,5 +247,12 @@ func TestReference(t *testing.T) {
 		if _, err := Reference("CH4431999123000889012", tc.prefix, tc.customer, nov); err == nil {
 			t.Errorf("prefix %q customer %d: no error", tc.prefix, tc.customer)
 		}
+	}
+}
+
+func TestUnassigned(t *testing.T) {
+	n, kwh := Unassigned([]Session{{UserID: "a", EnergyKWh: big.NewRat(5, 1)}, {EnergyKWh: big.NewRat(3, 2)}, {EnergyKWh: big.NewRat(1, 2)}})
+	if n != 2 || kwh.Cmp(big.NewRat(2, 1)) != 0 {
+		t.Errorf("Unassigned = %d, %v", n, kwh)
 	}
 }
