@@ -81,8 +81,11 @@ func TestFormatting(t *testing.T) {
 	if got := FormatIBAN("CH4431999123000889012"); got != "CH44 3199 9123 0008 8901 2" {
 		t.Errorf("FormatIBAN = %q", got)
 	}
-	if got := FormatQRReference("210000000003139471430009017"); got != "21 00000 00003 13947 14300 09017" {
-		t.Errorf("FormatQRReference = %q", got)
+	if got := FormatReference("210000000003139471430009017"); got != "21 00000 00003 13947 14300 09017" {
+		t.Errorf("FormatReference(QRR) = %q", got)
+	}
+	if got := FormatReference("RF18539007547034"); got != "RF18 5390 0754 7034" {
+		t.Errorf("FormatReference(SCOR) = %q", got)
 	}
 	if got := FormatAmount(199595); got != "1 995.95" {
 		t.Errorf("FormatAmount = %q", got)
@@ -90,5 +93,67 @@ func TestFormatting(t *testing.T) {
 	a := Address{Name: "N", Street: "Rue", BuildingNumber: "1", PostCode: "75001", Town: "Paris", Country: "FR"}
 	if got := strings.Join(a.PrintLines(), "|"); got != "N|Rue 1|FR-75001 Paris" {
 		t.Errorf("PrintLines = %q", got)
+	}
+}
+
+func TestReferenceTypes(t *testing.T) {
+	// SIX example with an IBAN (not a QR-IBAN) and a creditor reference.
+	b := example()
+	b.IBAN, b.Reference = "CH58 0079 1123 0008 8901 2", "RF18 5390 0754 7034"
+	if rt, err := b.RefType(); err != nil || rt != RefCreditor {
+		t.Errorf("SCOR: %s, %v", rt, err)
+	}
+	p, err := b.Payload()
+	if err != nil || !strings.Contains(p, "\nSCOR\nRF18539007547034\n") {
+		t.Errorf("SCOR payload %q, %v", p, err)
+	}
+	b.Reference = ""
+	if rt, err := b.RefType(); err != nil || rt != RefNone {
+		t.Errorf("NON: %s, %v", rt, err)
+	}
+	for ref, ok := range map[string]bool{"RF19539007547034": false, "RF18 5390 0754 7034": true, "RF1": false, "RF18!": false,
+		"210000000003139471430009017": false} {
+		b.Reference = ref
+		if _, err := b.RefType(); (err == nil) != ok {
+			t.Errorf("IBAN with %q: %v", ref, err)
+		}
+	}
+	// A QR-IBAN needs a QR reference.
+	b = example()
+	b.Reference = "RF18539007547034"
+	if _, err := b.RefType(); err == nil {
+		t.Error("QR-IBAN with a creditor reference: no error")
+	}
+}
+
+func TestBuildReferences(t *testing.T) {
+	r, err := CreditorReference("539007547034")
+	if err != nil || r != "RF18539007547034" {
+		t.Errorf("CreditorReference = %q, %v", r, err)
+	}
+	if _, err := CreditorReference("1234567890123456789012"); err == nil {
+		t.Error("22 characters: no error")
+	}
+	q, err := QRReference("21000000000313947143000901")
+	if err != nil || q != "210000000003139471430009017" {
+		t.Errorf("QRReference = %q, %v", q, err)
+	}
+	for _, bad := range []string{"123", "2100000000031394714300090x"} {
+		if _, err := QRReference(bad); err == nil {
+			t.Errorf("QRReference(%q): no error", bad)
+		}
+	}
+}
+
+func TestValidateIBAN(t *testing.T) {
+	for iban, ok := range map[string]bool{
+		"CH5604835012345678009": true,
+		"CH840483501234567801A": true,  // letters are allowed in the account number
+		"CH410A835012345678009": false, // but not in the institution ID
+		"DE5604835012345678009": false,
+	} {
+		if err := ValidateIBAN(iban); (err == nil) != ok {
+			t.Errorf("%s: %v", iban, err)
+		}
 	}
 }

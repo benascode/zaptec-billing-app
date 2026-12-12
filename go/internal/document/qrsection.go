@@ -6,6 +6,7 @@ import (
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
 
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
@@ -23,7 +24,7 @@ const (
 )
 
 // paymentPart draws receipt and payment part with the QR code for bill.
-func (c *canvas) paymentPart(b qrbill.Bill) {
+func (c *canvas) paymentPart(t i18n.T, b qrbill.Bill) {
 	payload, err := b.Payload()
 	if err != nil {
 		c.check(err)
@@ -36,37 +37,41 @@ func (c *canvas) paymentPart(b qrbill.Bill) {
 	c.line(receiptW, qrTop, receiptW, pageH, 0.2)
 	c.pdf.SetLineType("solid")
 	c.font(false, 7)
-	note := "Vor der Einzahlung abzutrennen"
+	note := t.S("qr.separate")
 	c.text((pageW-c.width(note))/2, qrTop-3.5, note)
 
 	// Receipt.
 	c.font(true, 11)
-	c.text(5, qrTop+5, "Empfangsschein")
+	c.text(5, qrTop+5, t.S("qr.receipt"))
 	y := qrTop + 12
-	y = c.section(5, y, receiptTxW, 6, 8, "Konto / Zahlbar an",
+	y = c.section(5, y, receiptTxW, 6, 8, t.S("qr.account"),
 		append([]string{qrbill.FormatIBAN(b.IBAN)}, b.Creditor.PrintLines()...))
-	y = c.section(5, y, receiptTxW, 6, 8, "Referenz", []string{qrbill.FormatQRReference(b.Reference)})
-	if b.Debtor != nil {
-		c.section(5, y, receiptTxW, 6, 8, "Zahlbar durch", b.Debtor.PrintLines())
+	if b.Reference != "" {
+		y = c.section(5, y, receiptTxW, 6, 8, t.S("qr.reference"), []string{qrbill.FormatReference(b.Reference)})
 	}
-	c.amount(5, 17, qrTop+68, 6, 8, b)
+	if b.Debtor != nil {
+		c.section(5, y, receiptTxW, 6, 8, t.S("qr.payable_by"), b.Debtor.PrintLines())
+	}
+	c.amount(t, 5, 17, qrTop+68, 6, 8, b)
 	c.font(true, 6)
-	c.textRight(receiptW-5, qrTop+82, "Annahmestelle")
+	c.textRight(receiptW-5, qrTop+82, t.S("qr.acceptance"))
 
 	// Payment part.
 	c.font(true, 11)
-	c.text(payX, qrTop+5, "Zahlteil")
+	c.text(payX, qrTop+5, t.S("qr.payment_part"))
 	c.qrCode(payX, qrTop+17, payload)
-	c.amount(payX, payX+14, qrTop+68, 8, 10, b)
+	c.amount(t, payX, payX+14, qrTop+68, 8, 10, b)
 	y = qrTop + 5
-	y = c.section(infoX, y, infoW, 8, 10, "Konto / Zahlbar an",
+	y = c.section(infoX, y, infoW, 8, 10, t.S("qr.account"),
 		append([]string{qrbill.FormatIBAN(b.IBAN)}, b.Creditor.PrintLines()...))
-	y = c.section(infoX, y, infoW, 8, 10, "Referenz", []string{qrbill.FormatQRReference(b.Reference)})
+	if b.Reference != "" {
+		y = c.section(infoX, y, infoW, 8, 10, t.S("qr.reference"), []string{qrbill.FormatReference(b.Reference)})
+	}
 	if b.Message != "" {
-		y = c.section(infoX, y, infoW, 8, 10, "Zusätzliche Informationen", []string{b.Message})
+		y = c.section(infoX, y, infoW, 8, 10, t.S("qr.info"), []string{b.Message})
 	}
 	if b.Debtor != nil {
-		c.section(infoX, y, infoW, 8, 10, "Zahlbar durch", b.Debtor.PrintLines())
+		c.section(infoX, y, infoW, 8, 10, t.S("qr.payable_by"), b.Debtor.PrintLines())
 	}
 }
 
@@ -87,10 +92,10 @@ func (c *canvas) section(x, y, w, headPt, valPt float64, heading string, values 
 	return y + lineH
 }
 
-func (c *canvas) amount(x, amountX, y, headPt, valPt float64, b qrbill.Bill) {
+func (c *canvas) amount(t i18n.T, x, amountX, y, headPt, valPt float64, b qrbill.Bill) {
 	c.font(true, headPt)
-	c.text(x, y, "Währung")
-	c.text(amountX, y, "Betrag")
+	c.text(x, y, t.S("qr.currency"))
+	c.text(amountX, y, t.S("qr.amount"))
 	y += (headPt + 3) * ptMM
 	c.font(false, valPt)
 	c.text(x, y, b.Currency)

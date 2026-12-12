@@ -5,17 +5,23 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/document"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -26,11 +32,15 @@ type History interface {
 
 // Store is the database.
 type Store interface {
-	LatestEnd(ctx context.Context) (time.Time, error)
+	LatestEnd(ctx context.Context, installationID string) (time.Time, error)
 	Upsert(ctx context.Context, sessions []zaptec.Session) (int, error)
 	Sessions(ctx context.Context, from, to time.Time) ([]billing.Session, error)
 	InvoiceSent(ctx context.Context, userID string, period billing.Month) (bool, error)
-	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64) error
+	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64, reference string) error
+	CustomerNumber(ctx context.Context, userID string) (int64, error)
+	AddPayments(ctx context.Context, payments []camt.Payment) (int, error)
+	Unpaid(ctx context.Context) ([]store.InvoiceStatus, error)
+	Unmatched(ctx context.Context) ([]camt.Payment, error)
 	ReportSent(ctx context.Context, year int) (bool, error)
 	MarkReportSent(ctx context.Context, year int) error
 	Invoiced(ctx context.Context, from, to billing.Month) ([]billing.Recorded, error)
@@ -82,8 +92,30 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 	if err := a.Cfg.NeedZaptec(); err != nil {
 		return err
 	}
+	// One collect at a time: a slower parallel fetch could otherwise
+	// re-insert a session another run just removed as voided.
+	unlock, err := a.Store.LockWait(ctx, "collect")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Every installation is tried, so one that fails does not hold up the
+	// others; the error names all that failed.
+	var errs []error
+	for _, id := range a.Cfg.Zaptec.InstallationIDs {
+		if err := a.collectInstallation(ctx, id, since); err != nil {
+			errs = append(errs, fmt.Errorf("installation %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// collectInstallation fetches one installation from one month before its
+// newest stored session (ZAPTEC_HISTORY_MONTHS back if it has none), or
+// from since if that is earlier.
+func (a *App) collectInstallation(ctx context.Context, id string, since time.Time) error {
 	now := a.now()
-	latest, err := a.Store.LatestEnd(ctx)
+	latest, err := a.Store.LatestEnd(ctx, id)
 	if err != nil {
 		return fmt.Errorf("read newest session: %w", err)
 	}
@@ -97,20 +129,13 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 	if !since.IsZero() && since.Before(from) {
 		from = since
 	}
-	// One collect at a time: a slower parallel fetch could otherwise
-	// re-insert a session another run just removed as voided.
-	unlock, err := a.Store.LockWait(ctx, "collect")
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	fetched, written := 0, 0
 	for start := from; start.Before(now); start = start.Add(window) {
 		end := start.Add(window)
 		if end.After(now) {
 			end = now
 		}
-		sessions, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, start, end)
+		sessions, err := a.Zaptec.ArchivedSessions(ctx, id, start, end)
 		if err != nil {
 			return err
 		}
@@ -121,7 +146,7 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 		fetched += len(sessions)
 		written += n
 	}
-	a.log().Info("charge history collected", "from", from.Format(time.RFC3339), "sessions", fetched, "written", written)
+	a.log().Info("charge history collected", "installation", id, "from", from.Format(time.RFC3339), "sessions", fetched, "written", written)
 	return nil
 }
 
@@ -135,8 +160,21 @@ func (a *App) Check(ctx context.Context) error {
 		}
 	}
 	now := a.now()
-	if _, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, now.Add(-24*time.Hour), now); err != nil {
-		return err
+	unassigned := 0
+	for _, id := range a.Cfg.Zaptec.InstallationIDs {
+		got, err := a.Zaptec.ArchivedSessions(ctx, id, now.AddDate(0, 0, -31), now)
+		if err != nil {
+			return fmt.Errorf("installation %s: %w", id, err)
+		}
+		for _, s := range got {
+			if !s.Invalid && s.UserID == "" {
+				unassigned++
+			}
+		}
+	}
+	if unassigned > 0 {
+		// No figures: this log ends up in the deploy job output.
+		a.log().Warn("sessions without a Zaptec user in the last 31 days are not billed; check the authentication of the charging station")
 	}
 	a.log().Info("check passed: settings complete, database and Zaptec API reachable")
 	return nil
@@ -162,11 +200,22 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 	if err != nil {
 		return fmt.Errorf("read sessions: %w", err)
 	}
+	a.warnUnassigned(sessions, period.String())
 	b := a.Cfg.Billing
 	var failed []string
 	sent := 0
 	for _, u := range billing.SumByUser(sessions) {
 		l := a.log().With("period", period.String(), "user", u.UserID)
+		// Checked before pricing: a sent invoice stays as it is even if
+		// the price list changed since.
+		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
+		if err != nil {
+			return fmt.Errorf("read invoice record: %w", err)
+		}
+		if done && !a.Cfg.DryRun {
+			l.Info("invoice already sent")
+			continue
+		}
 		bill, err := b.Tariff.Bill(u.Sessions)
 		if err != nil {
 			l.Error("invoice not priced", "error", err)
@@ -177,38 +226,42 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			l.Info("nothing to bill")
 			continue
 		}
-		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
-		if err != nil {
-			return fmt.Errorf("read invoice record: %w", err)
-		}
-		if done && !a.Cfg.DryRun {
-			l.Info("invoice already sent")
-			continue
-		}
 		if u.UserEmail == "" {
 			l.Warn("user has no e-mail address in Zaptec, no invoice sent")
 			failed = append(failed, u.UserID)
 			continue
 		}
+		customer, err := a.Store.CustomerNumber(ctx, u.UserID)
+		if err != nil {
+			return fmt.Errorf("read customer number: %w", err)
+		}
+		ref, err := billing.Reference(b.IBAN, b.ReferencePrefix, customer, period)
+		if err != nil {
+			l.Error("no payment reference", "error", err)
+			failed = append(failed, u.UserID)
+			continue
+		}
 		debtor := b.Debtor
 		debtor.Name = displayName(u)
+		t := a.Cfg.LanguageFor(u.UserEmail)
 		pdf, err := document.RenderInvoice(document.Invoice{
-			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: b.Reference,
+			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: ref,
 			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period, Location: loc,
-			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName,
+			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName, Text: t,
 		})
 		if err != nil {
 			l.Error("invoice not rendered", "error", err)
 			failed = append(failed, u.UserID)
 			continue
 		}
-		month := document.MonthName(period)
+		month := document.MonthName(t, period)
 		msg := mail.Message{
 			To:      []string{u.UserEmail},
-			Subject: "Rechnung Ladestation " + month,
-			Body: fmt.Sprintf("Guten Tag %s\n\nIm Anhang finden Sie die Rechnung für den Strom, den Sie im %s an der Ladestation bezogen haben (%s kWh, CHF %s).\n\nFreundliche Grüsse\n%s\n",
-				debtor.Name, month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross), b.Signature),
-			Attachments: []mail.Attachment{{Name: fmt.Sprintf("Rechnung-%s-%s.pdf", period, fileName(u)), Data: pdf}},
+			Subject: t.F("mail.invoice.subject", month),
+			Body: fmt.Sprintf("%s %s\n\n%s\n\n%s\n%s\n", t.S("mail.salutation"), debtor.Name,
+				t.F("mail.invoice.body", month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross)),
+				t.S("mail.regards"), b.Signature),
+			Attachments: []mail.Attachment{{Name: t.F("invoice.file", period, fileName(u)), Data: pdf}},
 		}
 		if err := a.Mail.Send(ctx, msg); err != nil {
 			l.Error("invoice not sent", "error", err)
@@ -216,7 +269,7 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			continue
 		}
 		if !a.Cfg.DryRun {
-			if err := a.Store.MarkInvoiceSent(ctx, u, period, bill.Gross); err != nil {
+			if err := a.Store.MarkInvoiceSent(ctx, u, period, bill.Gross, ref); err != nil {
 				return fmt.Errorf("invoice for %s sent but not recorded (it may be sent again): %w", u.UserID, err)
 			}
 		}
@@ -267,22 +320,42 @@ func (a *App) Report(ctx context.Context, year int) error {
 	if err != nil {
 		return fmt.Errorf("price the annual report: %w", err)
 	}
+	t := a.Cfg.Billing.Language
 	pdf, err := document.RenderReport(document.Report{
 		LogoFile: a.Cfg.LogoFile, Title: a.Cfg.Report.Title, Year: year, Date: a.now().In(loc), Users: users,
+		Text: t,
 	})
 	if err != nil {
 		return fmt.Errorf("render report: %w", err)
 	}
 	total := new(big.Rat)
+	var open int64
 	for _, u := range users {
 		total.Add(total, u.TotalEnergy)
+		for _, m := range u.Months {
+			if m.Paid != nil && *m.Paid < m.Cost.Gross {
+				open += m.Cost.Gross - *m.Paid
+			}
+		}
+	}
+	openText := ""
+	if open > 0 {
+		openText = " " + t.F("mail.report.open", billing.CHFGrouped(open))
+	}
+	if n, kwh := billing.Unassigned(sessions); n > 0 {
+		a.warnUnassigned(sessions, strconv.Itoa(year))
+		openText += "\n\n" + t.F("mail.report.unassigned", n, billing.KWh(kwh, 1))
+	}
+	salutation := a.Cfg.Report.Salutation
+	if salutation == "" {
+		salutation = t.S("mail.salutation")
 	}
 	msg := mail.Message{
 		To:      []string{a.Cfg.Report.To},
-		Subject: fmt.Sprintf("Jahresbericht Ladestationen %d", year),
-		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).\n\nFreundliche Grüsse\n%s\n",
-			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), a.Cfg.Billing.Signature),
-		Attachments: []mail.Attachment{{Name: fmt.Sprintf("Jahresbericht-%d.pdf", year), Data: pdf}},
+		Subject: t.F("mail.report.subject", year),
+		Body: fmt.Sprintf("%s\n\n%s%s\n\n%s\n%s\n", salutation,
+			t.F("mail.report.body", year, len(users), billing.KWh(total, 1)), openText, t.S("mail.regards"), a.Cfg.Billing.Signature),
+		Attachments: []mail.Attachment{{Name: t.F("report.file", year), Data: pdf}},
 	}
 	if err := a.Mail.Send(ctx, msg); err != nil {
 		return fmt.Errorf("send annual report: %w", err)
@@ -294,6 +367,61 @@ func (a *App) Report(ctx context.Context, year int) error {
 	}
 	a.log().Info(a.done("annual report"), "year", year, "users", len(users))
 	return nil
+}
+
+// ImportPayments reads one camt.053/054 file and stores its payments. It
+// returns the file content and how many payments were new.
+func (a *App) ImportPayments(ctx context.Context, r io.Reader) (camt.Result, int, error) {
+	res, err := camt.Parse(r)
+	if err != nil {
+		return camt.Result{}, 0, err
+	}
+	// Payments booked on another account of the same file are not ours;
+	// with an account to check, a file that names none is not trusted.
+	if account := a.Cfg.PaymentAccount(); account != "" {
+		mine := res.Payments[:0]
+		for _, p := range res.Payments {
+			if p.Account != account {
+				where := "an account the file does not name as IBAN"
+				if p.Account != "" {
+					where = qrbill.FormatIBAN(p.Account)
+				}
+				res.Skipped = append(res.Skipped, fmt.Sprintf("payment %s: booked on another account (%s)", p.ID, where))
+				continue
+			}
+			mine = append(mine, p)
+		}
+		res.Payments = mine
+	}
+	added, err := a.Store.AddPayments(ctx, res.Payments)
+	if err != nil {
+		return camt.Result{}, 0, fmt.Errorf("store payments: %w", err)
+	}
+	a.log().Info("payments imported", "payments", len(res.Payments), "new", added, "skipped", len(res.Skipped))
+	return res, added, nil
+}
+
+// OpenItems returns the invoices that are not paid exactly and the
+// payments that match no invoice.
+func (a *App) OpenItems(ctx context.Context) ([]store.InvoiceStatus, []camt.Payment, error) {
+	unpaid, err := a.Store.Unpaid(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read unpaid invoices: %w", err)
+	}
+	unmatched, err := a.Store.Unmatched(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read unmatched payments: %w", err)
+	}
+	return unpaid, unmatched, nil
+}
+
+// warnUnassigned logs sessions without a Zaptec user: charging without
+// authentication or with a tag that belongs to no user. They are not billed.
+func (a *App) warnUnassigned(sessions []billing.Session, period string) {
+	if n, kwh := billing.Unassigned(sessions); n > 0 {
+		a.log().Warn("sessions without a Zaptec user are not billed; check the authentication of the charging station",
+			"period", period, "sessions", n, "kwh", billing.KWh(kwh, 2))
+	}
 }
 
 // done names the outcome of a send for the log.

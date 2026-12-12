@@ -19,8 +19,7 @@ func valid() map[string]string {
 		"TARIFF_CHF_PER_KWH": "0.3277", "VAT_PERCENT": "8.1", "TARIFF_NAME": "Hochtarif",
 		"CREDITOR_NAME": "Robert Schneider AG", "CREDITOR_STREET": "Rue du Lac", "CREDITOR_BUILDING_NUMBER": "1268",
 		"CREDITOR_POSTCODE": "2501", "CREDITOR_TOWN": "Biel", "CREDITOR_IBAN": "CH44 3199 9123 0008 8901 2",
-		"PAYMENT_REFERENCE": "21 00000 00003 13947 14300 09017",
-		"DEBTOR_STREET":     "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
+		"DEBTOR_STREET": "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
 		"INVOICE_PLACE": "Biel", "REPORT_TO": "admin@example.com",
 	}
 }
@@ -179,5 +178,107 @@ func TestTariffSchedule(t *testing.T) {
 	m["TARIFF_CHF_PER_KWH"] = "0.3"
 	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "not both") {
 		t.Errorf("both set: %v", err)
+	}
+}
+
+func TestPaymentReferenceSettings(t *testing.T) {
+	m := valid()
+	m["PAYMENT_REFERENCE"] = "21 00000 00003 13947 14300 09017"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "no longer used") {
+		t.Errorf("old PAYMENT_REFERENCE: %v", err)
+	}
+	delete(m, "PAYMENT_REFERENCE")
+	for _, tc := range []struct {
+		iban, prefix string
+		ok           bool
+	}{
+		{"CH44 3199 9123 0008 8901 2", "123456789012", true}, // QR: 12 + 8 + 6
+		{"CH44 3199 9123 0008 8901 2", "1234567890123", false},
+		{"CH58 0079 1123 0008 8901 2", "123456789", true}, // SCOR: 9 + 6 + 6
+		{"CH58 0079 1123 0008 8901 2", "1234567890", false},
+		{"CH58 0079 1123 0008 8901 2", "12a", false},
+	} {
+		m["CREDITOR_IBAN"], m["PAYMENT_REFERENCE_PREFIX"] = tc.iban, tc.prefix
+		c, err := LoadFrom(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.NeedInvoice(); (err == nil) != tc.ok {
+			t.Errorf("%s / %s: %v", tc.iban, tc.prefix, err)
+		}
+	}
+}
+
+func TestInstallations(t *testing.T) {
+	m := valid()
+	delete(m, "ZAPTEC_INSTALLATION_ID")
+	m["ZAPTEC_INSTALLATION_IDS"] = "a, b c"
+	c, err := LoadFrom(env(m))
+	if err != nil || len(c.Zaptec.InstallationIDs) != 3 || c.NeedZaptec() != nil {
+		t.Errorf("ids %v, %v", c.Zaptec.InstallationIDs, err)
+	}
+	m["ZAPTEC_INSTALLATION_IDS"] = "a,a"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("duplicate: %v", err)
+	}
+	m["ZAPTEC_INSTALLATION_ID"], m["ZAPTEC_INSTALLATION_IDS"] = "a", "b"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("both: %v", err)
+	}
+	delete(m, "ZAPTEC_INSTALLATION_ID")
+	delete(m, "ZAPTEC_INSTALLATION_IDS")
+	c, _ = LoadFrom(env(m))
+	if err := c.NeedZaptec(); err == nil {
+		t.Error("no installation: no error")
+	}
+}
+
+func TestLanguages(t *testing.T) {
+	m := valid()
+	c, err := LoadFrom(env(m))
+	if err != nil || c.Billing.Language.Lang() != "de" || c.LanguageFor("x@example.com").Lang() != "de" {
+		t.Fatalf("default language: %v", err)
+	}
+	m["INVOICE_LANGUAGE"] = "it"
+	m["USER_LANGUAGES"] = "Anne@Example.com=FR, bob@example.com=en"
+	c, err = LoadFrom(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LanguageFor(" anne@example.com").Lang() != "fr" || c.LanguageFor("bob@example.com").Lang() != "en" ||
+		c.LanguageFor("carla@example.com").Lang() != "it" {
+		t.Error("user languages not applied")
+	}
+	for k, v := range map[string]string{"INVOICE_LANGUAGE": "rm", "USER_LANGUAGES": "anne@example.com:fr"} {
+		m := valid()
+		m[k] = v
+		if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%q: %v", k, v, err)
+		}
+	}
+}
+
+func TestPaymentAccount(t *testing.T) {
+	for _, tc := range []struct{ iban, account, want string }{
+		{"CH44 3199 9123 0008 8901 2", "", ""}, // QR-IBAN: booked on another IBAN
+		{"CH44 3199 9123 0008 8901 2", "ch56 0483 5012 3456 7800 9", "CH5604835012345678009"},
+		{"CH58 0079 1123 0008 8901 2", "", "CH5800791123000889012"},
+	} {
+		m := valid()
+		m["CREDITOR_IBAN"], m["PAYMENT_ACCOUNT_IBAN"] = tc.iban, tc.account
+		c, err := LoadFrom(env(m))
+		if err != nil || c.PaymentAccount() != tc.want {
+			t.Errorf("%+v: %q, %v", tc, c.PaymentAccount(), err)
+		}
+	}
+	m := valid()
+	m["PAYMENT_ACCOUNT_IBAN"] = "CH00 1234 5678"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "PAYMENT_ACCOUNT_IBAN") || strings.Contains(err.Error(), "5678") {
+		t.Errorf("invalid account: %v", err)
+	}
+	m = valid()
+	m["USER_LANGUAGES"] = "a@example.com=frsecret@example.com=it"
+	if _, err := LoadFrom(env(m)); err == nil || strings.Contains(err.Error(), "secret@example.com") {
+		t.Errorf("address in error: %v", err)
 	}
 }

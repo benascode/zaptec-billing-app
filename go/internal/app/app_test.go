@@ -6,30 +6,44 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
+	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
 type fakeAPI struct {
-	sessions []zaptec.Session
+	sessions []zaptec.Session // InstallationID empty: belongs to every installation
 	calls    [][2]time.Time
+	insts    []string // installation of each call
 	err      error
+	failInst string // installation whose calls fail
 }
 
-func (f *fakeAPI) ArchivedSessions(_ context.Context, _ string, from, to time.Time) ([]zaptec.Session, error) {
+func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time.Time) ([]zaptec.Session, error) {
 	f.calls = append(f.calls, [2]time.Time{from, to})
+	f.insts = append(f.insts, inst)
 	if f.err != nil {
 		return nil, f.err
 	}
+	if inst == f.failInst {
+		return nil, errors.New("installation down")
+	}
 	var out []zaptec.Session
 	for _, s := range f.sessions {
-		if !s.EndedAt.Before(from) && s.EndedAt.Before(to) {
+		if !s.EndedAt.Before(from) && s.EndedAt.Before(to) && (s.InstallationID == "" || s.InstallationID == inst) {
+			if s.InstallationID == "" {
+				s.InstallationID = inst
+			}
 			out = append(out, s)
 		}
 	}
@@ -42,16 +56,21 @@ type fakeStore struct {
 	reports  map[int]bool
 	recorded []billing.Recorded
 	locked   bool
+	refs     map[string]string // user+period -> reference
+	numbers  map[string]int64
+	payments []camt.Payment
+	unpaid   []store.InvoiceStatus
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{sessions: map[string]zaptec.Session{}, invoices: map[string]bool{}, reports: map[int]bool{}}
+	return &fakeStore{sessions: map[string]zaptec.Session{}, invoices: map[string]bool{}, reports: map[int]bool{},
+		refs: map[string]string{}, numbers: map[string]int64{}}
 }
 
-func (s *fakeStore) LatestEnd(context.Context) (time.Time, error) {
+func (s *fakeStore) LatestEnd(_ context.Context, inst string) (time.Time, error) {
 	var t time.Time
 	for _, x := range s.sessions {
-		if x.EndedAt.After(t) {
+		if x.InstallationID == inst && x.EndedAt.After(t) {
 			t = x.EndedAt
 		}
 	}
@@ -79,9 +98,26 @@ func (s *fakeStore) InvoiceSent(_ context.Context, u string, p billing.Month) (b
 	return s.invoices[u+p.String()], nil
 }
 
-func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billing.Month, _ int64) error {
+func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billing.Month, _ int64, ref string) error {
 	s.invoices[u.UserID+p.String()] = true
+	s.refs[u.UserID+p.String()] = ref
 	return nil
+}
+
+func (s *fakeStore) AddPayments(_ context.Context, ps []camt.Payment) (int, error) {
+	s.payments = append(s.payments, ps...)
+	return len(ps), nil
+}
+
+func (s *fakeStore) Unpaid(context.Context) ([]store.InvoiceStatus, error) { return s.unpaid, nil }
+
+func (s *fakeStore) Unmatched(context.Context) ([]camt.Payment, error) { return s.payments, nil }
+
+func (s *fakeStore) CustomerNumber(_ context.Context, user string) (int64, error) {
+	if s.numbers[user] == 0 {
+		s.numbers[user] = int64(len(s.numbers) + 1)
+	}
+	return s.numbers[user], nil
 }
 
 func (s *fakeStore) Invoiced(context.Context, billing.Month, billing.Month) ([]billing.Recorded, error) {
@@ -122,8 +158,7 @@ func testConfig(t *testing.T, extra map[string]string) *config.Config {
 		"TARIFF_CHF_PER_KWH": "0.3277", "VAT_PERCENT": "8.1", "TARIFF_NAME": "Hochtarif",
 		"CREDITOR_NAME": "Robert Schneider AG", "CREDITOR_STREET": "Rue du Lac", "CREDITOR_BUILDING_NUMBER": "1268",
 		"CREDITOR_POSTCODE": "2501", "CREDITOR_TOWN": "Biel", "CREDITOR_IBAN": "CH4431999123000889012",
-		"PAYMENT_REFERENCE": "210000000003139471430009017",
-		"DEBTOR_STREET":     "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
+		"DEBTOR_STREET": "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
 		"INVOICE_PLACE": "Biel", "REPORT_TO": "admin@example.com",
 	}
 	for k, v := range extra {
@@ -355,7 +390,7 @@ func TestReportUsesInvoicedAmounts(t *testing.T) {
 	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
 	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
 	// Anna was billed 15 kWh / CHF 4.90 in November; the tariff changed since.
-	a.Cfg.Billing.Tariff = billing.Flat(rat("1"), rat("8.1"))
+	a.Cfg.Billing.Tariff = billing.Tariff{Prices: []billing.Price{{PerKWh: rat("1")}}, VATPercent: rat("8.1")}
 	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("14"), Gross: 490}}
 	if err := a.Report(context.Background(), 2026); err != nil {
 		t.Fatal(err)
@@ -404,5 +439,175 @@ func TestInvoiceUsesTariffSchedule(t *testing.T) {
 	b, _, _, _ := newApp(t, map[string]string{"TARIFF_CHF_PER_KWH": "", "TARIFF_SCHEDULE": "2026-11-10=0.20"})
 	if err := b.Invoice(context.Background(), november); err == nil || !strings.Contains(err.Error(), "anna") {
 		t.Errorf("session before the first price: %v", err)
+	}
+}
+
+func TestInvoiceReferences(t *testing.T) {
+	// QR-IBAN: QR reference with prefix, customer number and period.
+	a, _, st, _ := newApp(t, map[string]string{"PAYMENT_REFERENCE_PREFIX": "12"})
+	_ = a.Invoice(context.Background(), november)
+	anna, beat := st.refs["anna2026-11"], st.refs["beat2026-11"]
+	if len(anna) != 27 || anna[:2] != "12" || anna[20:26] != "202611" || anna == beat {
+		t.Errorf("QR references %q %q", anna, beat)
+	}
+	if err := qrbill.ValidateQRReference(anna); err != nil {
+		t.Error(err)
+	}
+	// IBAN: creditor reference.
+	b, _, st, _ := newApp(t, map[string]string{"CREDITOR_IBAN": "CH5800791123000889012"})
+	_ = b.Invoice(context.Background(), november)
+	if ref := st.refs["anna2026-11"]; !strings.HasPrefix(ref, "RF") || !strings.HasSuffix(ref, "000001202611") {
+		t.Errorf("creditor reference %q", ref)
+	} else if err := qrbill.ValidateCreditorReference(ref); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestImportPayments(t *testing.T) {
+	a, _, st, _ := newApp(t, nil)
+	f, err := os.Open("../camt/testdata/camt054.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	res, added, err := a.ImportPayments(context.Background(), f)
+	if err != nil || added != 2 || len(res.Skipped) != 2 || len(st.payments) != 2 {
+		t.Errorf("import: %d new, %d skipped, %v", added, len(res.Skipped), err)
+	}
+	if _, _, err := a.ImportPayments(context.Background(), strings.NewReader("<x/>")); err == nil {
+		t.Error("not a camt file: no error")
+	}
+	st.unpaid = []store.InvoiceStatus{{UserID: "anna"}}
+	unpaid, unmatched, err := a.OpenItems(context.Background())
+	if err != nil || len(unpaid) != 1 || len(unmatched) != 2 {
+		t.Errorf("open items %v %v %v", unpaid, unmatched, err)
+	}
+}
+
+func TestReportShowsOpenAmount(t *testing.T) {
+	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
+	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
+	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("15"), Gross: 490, Reference: "RF10000004202611", Paid: 200}}
+	if err := a.Report(context.Background(), 2026); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.sent[0].Body, "Noch nicht bezahlt: CHF 2.90.") {
+		t.Errorf("body %q", m.sent[0].Body)
+	}
+}
+
+func TestCollectSeveralInstallations(t *testing.T) {
+	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
+	api.sessions = []zaptec.Session{
+		{ID: "a1", UserID: "anna", InstallationID: "inst-a", EndedAt: zurich(2026, 11, 20, 8), EnergyKWh: rat("1")},
+		{ID: "b1", UserID: "anna", InstallationID: "inst-b", EndedAt: zurich(2026, 11, 3, 8), EnergyKWh: rat("2")},
+	}
+	if err := a.Collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.sessions) != 2 || !slices.Contains(api.insts, "inst-a") || !slices.Contains(api.insts, "inst-b") {
+		t.Fatalf("stored %d, calls for %v", len(st.sessions), api.insts)
+	}
+	// Each installation continues from its own newest session.
+	api.calls, api.insts = nil, nil
+	_ = a.Collect(context.Background())
+	for i, inst := range api.insts {
+		if i > 0 && api.insts[i-1] == inst {
+			continue
+		}
+		want := zurich(2026, 11, 20, 8).Add(-overlap)
+		if inst == "inst-b" {
+			want = zurich(2026, 11, 3, 8).Add(-overlap)
+		}
+		if !api.calls[i][0].Equal(want) {
+			t.Errorf("%s starts %v, want %v", inst, api.calls[i][0], want)
+		}
+	}
+	if err := a.Check(context.Background()); err != nil || len(api.insts) == 0 {
+		t.Errorf("check: %v", err)
+	}
+}
+
+func TestInvoiceInUserLanguage(t *testing.T) {
+	a, _, _, m := newApp(t, map[string]string{"USER_LANGUAGES": "beat@example.com=fr"})
+	_ = a.Invoice(context.Background(), november)
+	for _, msg := range m.sent {
+		switch msg.To[0] {
+		case "beat@example.com":
+			if msg.Subject != "Facture borne de recharge novembre 2026" || !strings.HasPrefix(msg.Body, "Bonjour Beat Beispiel") ||
+				!strings.HasPrefix(msg.Attachments[0].Name, "Facture-2026-11-") {
+				t.Errorf("French mail %q / %q / %q", msg.Subject, msg.Body, msg.Attachments[0].Name)
+			}
+		case "anna@example.com":
+			if msg.Subject != "Rechnung Ladestation November 2026" || !strings.HasPrefix(msg.Body, "Guten Tag Anna Muster") {
+				t.Errorf("German mail %q / %q", msg.Subject, msg.Body)
+			}
+		}
+	}
+}
+
+func TestImportPaymentsChecksAccount(t *testing.T) {
+	data, err := os.ReadFile("../camt/testdata/camt054.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(string(data), "<Ntfctn>", "<Ntfctn><Acct><Id><IBAN>CH56 0483 5012 3456 7800 9</IBAN></Id></Acct>", 1)
+	// A file that names no IBAN is not trusted once an account is checked.
+	a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": "CH5604835012345678009"})
+	if res, _, err := a.ImportPayments(context.Background(), strings.NewReader(string(data))); err != nil || len(res.Payments) != 0 {
+		t.Errorf("file without account: %d payments, %v", len(res.Payments), err)
+	}
+	for account, want := range map[string]int{"CH5604835012345678009": 2, "CH93 0076 2011 6238 5295 7": 0} {
+		a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": account})
+		res, _, err := a.ImportPayments(context.Background(), strings.NewReader(doc))
+		if err != nil || len(res.Payments) != want {
+			t.Errorf("%s: %d payments, %v", account, len(res.Payments), err)
+		}
+		if want == 0 && !strings.Contains(strings.Join(res.Skipped, "\n"), "booked on another account (CH56 0483 5012 3456 7800 9)") {
+			t.Errorf("skipped %q", res.Skipped)
+		}
+	}
+}
+
+func TestCollectContinuesAfterFailedInstallation(t *testing.T) {
+	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
+	api.failInst = "inst-a"
+	api.sessions = []zaptec.Session{{ID: "b1", UserID: "anna", InstallationID: "inst-b", EndedAt: zurich(2026, 11, 3, 8), EnergyKWh: rat("2")}}
+	err := a.Collect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "installation inst-a") || strings.Contains(err.Error(), "inst-b") {
+		t.Errorf("err = %v", err)
+	}
+	if len(st.sessions) != 1 {
+		t.Errorf("inst-b not collected: %d sessions", len(st.sessions))
+	}
+}
+
+func TestSessionsWithoutUserAreReported(t *testing.T) {
+	a, api, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
+	var logs strings.Builder
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	api.sessions = []zaptec.Session{
+		{ID: "x1", EndedAt: zurich(2026, 11, 5, 8), EnergyKWh: rat("7.5")},
+		{ID: "x2", EndedAt: zurich(2026, 11, 6, 8), EnergyKWh: rat("2.5")},
+	}
+	if err := a.Invoice(context.Background(), november); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.sessions) != 2 || !strings.Contains(logs.String(), "sessions without a Zaptec user") ||
+		!strings.Contains(logs.String(), "sessions=2 kwh=10.00") {
+		t.Errorf("invoice log %q", logs.String())
+	}
+	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
+	if err := a.Report(context.Background(), 2026); err != nil {
+		t.Fatal(err)
+	}
+	if body := m.sent[len(m.sent)-1].Body; !strings.Contains(body, "Ladungen ohne Zaptec-Benutzer (nicht verrechnet): 2 mit 10.0 kWh.") {
+		t.Errorf("report body %q", body)
+	}
+	logs.Reset()
+	a.Now = func() time.Time { return zurich(2026, 12, 1, 7) }
+	api.sessions = append(api.sessions, zaptec.Session{ID: "v1", EndedAt: zurich(2026, 11, 7, 8), Invalid: true})
+	if err := a.Check(context.Background()); err != nil || !strings.Contains(logs.String(), "sessions without a Zaptec user") {
+		t.Errorf("check: %v, log %q", err, logs.String())
 	}
 }

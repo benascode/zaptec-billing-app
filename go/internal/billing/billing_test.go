@@ -14,7 +14,7 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = Flat(rat("0.3277"), rat("8.1"))
+var tariff = Tariff{Prices: []Price{{PerKWh: rat("0.3277")}}, VATPercent: rat("8.1")}
 
 // cost bills energy as one session.
 func cost(t *testing.T, energy string) Amount {
@@ -223,5 +223,36 @@ func TestShare(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestReference(t *testing.T) {
+	nov := Month{2026, time.November}
+	// The examples of the README.
+	for iban, want := range map[string]string{
+		"CH4431999123000889012": "000000000000000000042026110",
+		"CH5800791123000889012": "RF10000004202611",
+	} {
+		if got, err := Reference(iban, "", 4, nov); err != nil || got != want {
+			t.Errorf("Reference(%s) = %q, %v, want %q", iban, got, err, want)
+		}
+	}
+	if got, _ := Reference("CH4431999123000889012", "123", 4, nov); got[:3] != "123" || len(got) != 27 {
+		t.Errorf("with prefix %q", got)
+	}
+	for _, tc := range []struct {
+		prefix   string
+		customer int64
+	}{{"1a", 1}, {"", 0}, {"1234567890123456789", 12345678}} {
+		if _, err := Reference("CH4431999123000889012", tc.prefix, tc.customer, nov); err == nil {
+			t.Errorf("prefix %q customer %d: no error", tc.prefix, tc.customer)
+		}
+	}
+}
+
+func TestUnassigned(t *testing.T) {
+	n, kwh := Unassigned([]Session{{UserID: "a", EnergyKWh: big.NewRat(5, 1)}, {EnergyKWh: big.NewRat(3, 2)}, {EnergyKWh: big.NewRat(1, 2)}})
+	if n != 2 || kwh.Cmp(big.NewRat(2, 1)) != 0 {
+		t.Errorf("Unassigned = %d, %v", n, kwh)
 	}
 }

@@ -17,8 +17,12 @@ type Session struct {
 	UserID    string
 	UserName  string
 	UserEmail string
-	EndedAt   time.Time
-	EnergyKWh *big.Rat
+	// Installation of the charger; invoices show the name when a user
+	// charged at more than one.
+	InstallationID   string
+	InstallationName string
+	EndedAt          time.Time
+	EnergyKWh        *big.Rat
 }
 
 // Usage is the energy one user charged in a period. Name and e-mail are
@@ -70,6 +74,19 @@ func ParseMonth(s string) (Month, error) {
 		return Month{}, fmt.Errorf("month %q: want YYYY-MM", s)
 	}
 	return Month{t.Year(), t.Month()}, nil
+}
+
+// Unassigned counts the sessions without a user and their energy; they
+// cannot be billed.
+func Unassigned(sessions []Session) (int, *big.Rat) {
+	n, kwh := 0, new(big.Rat)
+	for _, s := range sessions {
+		if s.UserID == "" && s.EnergyKWh != nil {
+			n++
+			kwh.Add(kwh, s.EnergyKWh)
+		}
+	}
+	return n, kwh
 }
 
 // SumByUser adds up the energy per user. Sessions without a user are
@@ -184,6 +201,7 @@ type MonthlyRow struct {
 	Month     Month
 	EnergyKWh *big.Rat
 	Cost      Amount
+	Paid      *int64 // Rappen received; nil when not invoiced with a reference
 }
 
 // UserYear is one user's monthly breakdown and totals for a year.
@@ -203,6 +221,8 @@ type Recorded struct {
 	Period    Month
 	EnergyKWh *big.Rat
 	Gross     int64
+	Reference string // empty for invoices sent before references existed
+	Paid      int64  // Rappen received with Reference
 }
 
 // Yearly groups the sessions of one year by user and month. Months that
@@ -247,6 +267,10 @@ func Yearly(sessions []Session, recorded []Recorded, t Tariff, loc *time.Locatio
 			row := MonthlyRow{Month: m}
 			if r, ok := invoiced[k]; ok {
 				row.EnergyKWh, row.Cost = r.EnergyKWh, t.Split(r.Gross)
+				if r.Reference != "" {
+					paid := r.Paid
+					row.Paid = &paid
+				}
 			} else {
 				bill, err := t.Bill(byMonth[k])
 				if err != nil {
