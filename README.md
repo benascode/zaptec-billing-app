@@ -202,7 +202,7 @@ values (the SIX sample payee).
 | `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing; records no invoice, but assigns customer numbers (they are kept for the real run) |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
-| `ZAPTEC_BILLING_VERSION` | | `1.0.1` | image tag used by `docker-compose/compose.yml` |
+| `ZAPTEC_BILLING_VERSION` | | `1.1.0` | image tag used by `docker-compose/compose.yml` |
 
 ¹ not in dry-run mode. ² street and building number may be empty if the
 address has none. ³ for `report` and `run`.
