@@ -145,3 +145,29 @@ func TestRenderInvoiceWithSeveralPrices(t *testing.T) {
 		t.Error("four price lines: no error")
 	}
 }
+
+func TestRenderInvoiceWithTwoInstallations(t *testing.T) {
+	inv := sampleInvoice()
+	day := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	var err error
+	inv.Bill, err = tariff.Bill([]billing.Session{
+		{ID: "a", InstallationID: "i-2", InstallationName: "Tiefgarage Süd", EndedAt: day, EnergyKWh: rat("10")},
+		{ID: "b", InstallationID: "i-1", InstallationName: "Tiefgarage Nord", EndedAt: day, EnergyKWh: rat("20")},
+		{ID: "c", InstallationID: "i-1", InstallationName: "Tiefgarage Nord", EndedAt: day, EnergyKWh: rat("5")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Bill.Installations != 2 || len(inv.Bill.Lines) != 2 || inv.Bill.Lines[0].InstallationName != "Tiefgarage Nord" ||
+		inv.Bill.Lines[0].EnergyKWh.Cmp(rat("25")) != 0 {
+		t.Fatalf("bill %+v", inv.Bill)
+	}
+	pdf, err := RenderInvoice(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(t, "invoice-installations.pdf", pdf)
+	if got := installationName(billing.Line{InstallationID: "0123456789abcdef"}); got != "Installation 01234567" {
+		t.Errorf("fallback name %q", got)
+	}
+}

@@ -32,6 +32,7 @@ func TestArchivedSessions(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"hasMore": true, "cursor": "c1", "sessions": []map[string]any{{
 					"id": "s0", "authorizedUser": map[string]any{"id": "u1", "email": " a@example.com ", "fullName": "Anna"},
 					"startDateTime": "2026-11-03T18:00:00.123", "endDateTime": "2026-11-03T21:30:00Z", "energy": 12.3456789,
+					"installationId": "inst-api", "installationName": " Tiefgarage Nord ",
 				}}})
 			case "c1":
 				_ = json.NewEncoder(w).Encode(map[string]any{"hasMore": false, "cursor": nil, "sessions": []map[string]any{
@@ -61,7 +62,10 @@ func TestArchivedSessions(t *testing.T) {
 		!s.EndedAt.Equal(time.Date(2026, 11, 3, 21, 30, 0, 0, time.UTC)) || s.StartedAt.Hour() != 18 {
 		t.Errorf("session %+v", s)
 	}
-	if got[1].EndedAt.Hour() != 9 || got[1].UserID != "" {
+	if s.InstallationID != "inst-api" || s.InstallationName != "Tiefgarage Nord" {
+		t.Errorf("installation %q %q", s.InstallationID, s.InstallationName)
+	}
+	if got[1].EndedAt.Hour() != 9 || got[1].UserID != "" || got[1].InstallationID != "inst" {
 		t.Errorf("session without end time: %+v", got[1])
 	}
 	if !got[2].Invalid {

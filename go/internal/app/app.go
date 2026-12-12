@@ -29,7 +29,7 @@ type History interface {
 
 // Store is the database.
 type Store interface {
-	LatestEnd(ctx context.Context) (time.Time, error)
+	LatestEnd(ctx context.Context, installationID string) (time.Time, error)
 	Upsert(ctx context.Context, sessions []zaptec.Session) (int, error)
 	Sessions(ctx context.Context, from, to time.Time) ([]billing.Session, error)
 	InvoiceSent(ctx context.Context, userID string, period billing.Month) (bool, error)
@@ -89,8 +89,27 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 	if err := a.Cfg.NeedZaptec(); err != nil {
 		return err
 	}
+	// One collect at a time: a slower parallel fetch could otherwise
+	// re-insert a session another run just removed as voided.
+	unlock, err := a.Store.LockWait(ctx, "collect")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for _, id := range a.Cfg.Zaptec.InstallationIDs {
+		if err := a.collectInstallation(ctx, id, since); err != nil {
+			return fmt.Errorf("installation %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// collectInstallation fetches one installation from one month before its
+// newest stored session (ZAPTEC_HISTORY_MONTHS back if it has none), or
+// from since if that is earlier.
+func (a *App) collectInstallation(ctx context.Context, id string, since time.Time) error {
 	now := a.now()
-	latest, err := a.Store.LatestEnd(ctx)
+	latest, err := a.Store.LatestEnd(ctx, id)
 	if err != nil {
 		return fmt.Errorf("read newest session: %w", err)
 	}
@@ -104,20 +123,13 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 	if !since.IsZero() && since.Before(from) {
 		from = since
 	}
-	// One collect at a time: a slower parallel fetch could otherwise
-	// re-insert a session another run just removed as voided.
-	unlock, err := a.Store.LockWait(ctx, "collect")
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	fetched, written := 0, 0
 	for start := from; start.Before(now); start = start.Add(window) {
 		end := start.Add(window)
 		if end.After(now) {
 			end = now
 		}
-		sessions, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, start, end)
+		sessions, err := a.Zaptec.ArchivedSessions(ctx, id, start, end)
 		if err != nil {
 			return err
 		}
@@ -128,7 +140,7 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 		fetched += len(sessions)
 		written += n
 	}
-	a.log().Info("charge history collected", "from", from.Format(time.RFC3339), "sessions", fetched, "written", written)
+	a.log().Info("charge history collected", "installation", id, "from", from.Format(time.RFC3339), "sessions", fetched, "written", written)
 	return nil
 }
 
@@ -142,8 +154,10 @@ func (a *App) Check(ctx context.Context) error {
 		}
 	}
 	now := a.now()
-	if _, err := a.Zaptec.ArchivedSessions(ctx, a.Cfg.Zaptec.InstallationID, now.Add(-24*time.Hour), now); err != nil {
-		return err
+	for _, id := range a.Cfg.Zaptec.InstallationIDs {
+		if _, err := a.Zaptec.ArchivedSessions(ctx, id, now.Add(-24*time.Hour), now); err != nil {
+			return fmt.Errorf("installation %s: %w", id, err)
+		}
 	}
 	a.log().Info("check passed: settings complete, database and Zaptec API reachable")
 	return nil

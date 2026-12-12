@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,19 +22,24 @@ import (
 )
 
 type fakeAPI struct {
-	sessions []zaptec.Session
+	sessions []zaptec.Session // InstallationID empty: belongs to every installation
 	calls    [][2]time.Time
+	insts    []string // installation of each call
 	err      error
 }
 
-func (f *fakeAPI) ArchivedSessions(_ context.Context, _ string, from, to time.Time) ([]zaptec.Session, error) {
+func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time.Time) ([]zaptec.Session, error) {
 	f.calls = append(f.calls, [2]time.Time{from, to})
+	f.insts = append(f.insts, inst)
 	if f.err != nil {
 		return nil, f.err
 	}
 	var out []zaptec.Session
 	for _, s := range f.sessions {
-		if !s.EndedAt.Before(from) && s.EndedAt.Before(to) {
+		if !s.EndedAt.Before(from) && s.EndedAt.Before(to) && (s.InstallationID == "" || s.InstallationID == inst) {
+			if s.InstallationID == "" {
+				s.InstallationID = inst
+			}
 			out = append(out, s)
 		}
 	}
@@ -57,10 +63,10 @@ func newStore() *fakeStore {
 		refs: map[string]string{}, numbers: map[string]int64{}}
 }
 
-func (s *fakeStore) LatestEnd(context.Context) (time.Time, error) {
+func (s *fakeStore) LatestEnd(_ context.Context, inst string) (time.Time, error) {
 	var t time.Time
 	for _, x := range s.sessions {
-		if x.EndedAt.After(t) {
+		if x.InstallationID == inst && x.EndedAt.After(t) {
 			t = x.EndedAt
 		}
 	}
@@ -483,5 +489,37 @@ func TestReportShowsOpenAmount(t *testing.T) {
 	}
 	if !strings.Contains(m.sent[0].Body, "Noch nicht bezahlt: CHF 2.90.") {
 		t.Errorf("body %q", m.sent[0].Body)
+	}
+}
+
+func TestCollectSeveralInstallations(t *testing.T) {
+	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
+	api.sessions = []zaptec.Session{
+		{ID: "a1", UserID: "anna", InstallationID: "inst-a", EndedAt: zurich(2026, 11, 20, 8), EnergyKWh: rat("1")},
+		{ID: "b1", UserID: "anna", InstallationID: "inst-b", EndedAt: zurich(2026, 11, 3, 8), EnergyKWh: rat("2")},
+	}
+	if err := a.Collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.sessions) != 2 || !slices.Contains(api.insts, "inst-a") || !slices.Contains(api.insts, "inst-b") {
+		t.Fatalf("stored %d, calls for %v", len(st.sessions), api.insts)
+	}
+	// Each installation continues from its own newest session.
+	api.calls, api.insts = nil, nil
+	_ = a.Collect(context.Background())
+	for i, inst := range api.insts {
+		if i > 0 && api.insts[i-1] == inst {
+			continue
+		}
+		want := zurich(2026, 11, 20, 8).Add(-overlap)
+		if inst == "inst-b" {
+			want = zurich(2026, 11, 3, 8).Add(-overlap)
+		}
+		if !api.calls[i][0].Equal(want) {
+			t.Errorf("%s starts %v, want %v", inst, api.calls[i][0], want)
+		}
+	}
+	if err := a.Check(context.Background()); err != nil || len(api.insts) == 0 {
+		t.Errorf("check: %v", err)
 	}
 }
