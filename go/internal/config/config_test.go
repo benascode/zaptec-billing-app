@@ -19,8 +19,7 @@ func valid() map[string]string {
 		"TARIFF_CHF_PER_KWH": "0.3277", "VAT_PERCENT": "8.1", "TARIFF_NAME": "Hochtarif",
 		"CREDITOR_NAME": "Robert Schneider AG", "CREDITOR_STREET": "Rue du Lac", "CREDITOR_BUILDING_NUMBER": "1268",
 		"CREDITOR_POSTCODE": "2501", "CREDITOR_TOWN": "Biel", "CREDITOR_IBAN": "CH44 3199 9123 0008 8901 2",
-		"PAYMENT_REFERENCE": "21 00000 00003 13947 14300 09017",
-		"DEBTOR_STREET":     "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
+		"DEBTOR_STREET": "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
 		"INVOICE_PLACE": "Biel", "REPORT_TO": "admin@example.com",
 	}
 }
@@ -179,5 +178,33 @@ func TestTariffSchedule(t *testing.T) {
 	m["TARIFF_CHF_PER_KWH"] = "0.3"
 	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "not both") {
 		t.Errorf("both set: %v", err)
+	}
+}
+
+func TestPaymentReferenceSettings(t *testing.T) {
+	m := valid()
+	m["PAYMENT_REFERENCE"] = "21 00000 00003 13947 14300 09017"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "no longer used") {
+		t.Errorf("old PAYMENT_REFERENCE: %v", err)
+	}
+	delete(m, "PAYMENT_REFERENCE")
+	for _, tc := range []struct {
+		iban, prefix string
+		ok           bool
+	}{
+		{"CH44 3199 9123 0008 8901 2", "123456789012", true}, // QR: 12 + 8 + 6
+		{"CH44 3199 9123 0008 8901 2", "1234567890123", false},
+		{"CH58 0079 1123 0008 8901 2", "123456789", true}, // SCOR: 9 + 6 + 6
+		{"CH58 0079 1123 0008 8901 2", "1234567890", false},
+		{"CH58 0079 1123 0008 8901 2", "12a", false},
+	} {
+		m["CREDITOR_IBAN"], m["PAYMENT_REFERENCE_PREFIX"] = tc.iban, tc.prefix
+		c, err := LoadFrom(env(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.NeedInvoice(); (err == nil) != tc.ok {
+			t.Errorf("%s / %s: %v", tc.iban, tc.prefix, err)
+		}
 	}
 }

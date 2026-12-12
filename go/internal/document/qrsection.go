@@ -45,7 +45,9 @@ func (c *canvas) paymentPart(b qrbill.Bill) {
 	y := qrTop + 12
 	y = c.section(5, y, receiptTxW, 6, 8, "Konto / Zahlbar an",
 		append([]string{qrbill.FormatIBAN(b.IBAN)}, b.Creditor.PrintLines()...))
-	y = c.section(5, y, receiptTxW, 6, 8, "Referenz", []string{qrbill.FormatQRReference(b.Reference)})
+	if b.Reference != "" {
+		y = c.section(5, y, receiptTxW, 6, 8, "Referenz", []string{qrbill.FormatReference(b.Reference)})
+	}
 	if b.Debtor != nil {
 		c.section(5, y, receiptTxW, 6, 8, "Zahlbar durch", b.Debtor.PrintLines())
 	}
@@ -61,7 +63,9 @@ func (c *canvas) paymentPart(b qrbill.Bill) {
 	y = qrTop + 5
 	y = c.section(infoX, y, infoW, 8, 10, "Konto / Zahlbar an",
 		append([]string{qrbill.FormatIBAN(b.IBAN)}, b.Creditor.PrintLines()...))
-	y = c.section(infoX, y, infoW, 8, 10, "Referenz", []string{qrbill.FormatQRReference(b.Reference)})
+	if b.Reference != "" {
+		y = c.section(infoX, y, infoW, 8, 10, "Referenz", []string{qrbill.FormatReference(b.Reference)})
+	}
 	if b.Message != "" {
 		y = c.section(infoX, y, infoW, 8, 10, "Zusätzliche Informationen", []string{b.Message})
 	}

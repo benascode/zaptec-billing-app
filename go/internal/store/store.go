@@ -64,6 +64,14 @@ var schema = []string{
 		sent_at        timestamptz NOT NULL DEFAULT now(),
 		PRIMARY KEY (user_id, period)
 	)`,
+	// Payment reference of the invoice (empty for invoices sent before).
+	`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS reference text NOT NULL DEFAULT ''`,
+	// Customer numbers for the payment references; never reused.
+	`CREATE TABLE IF NOT EXISTS customers (
+		user_id     text PRIMARY KEY,
+		number      bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+		created_at  timestamptz NOT NULL DEFAULT now()
+	)`,
 	`CREATE TABLE IF NOT EXISTS reports (
 		year     integer PRIMARY KEY,
 		sent_at  timestamptz NOT NULL DEFAULT now()
@@ -191,11 +199,28 @@ func (s *Store) InvoiceSent(ctx context.Context, userID string, period billing.M
 }
 
 // MarkInvoiceSent records a sent invoice.
-func (s *Store) MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO invoices (user_id, period, user_email, energy_kwh, amount_rappen)
-		VALUES ($1, $2, $3, $4::numeric, $5) ON CONFLICT (user_id, period) DO NOTHING`,
-		u.UserID, period.Start(time.UTC), u.UserEmail, billing.Decimal(u.EnergyKWh), gross)
+func (s *Store) MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64, reference string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO invoices (user_id, period, user_email, energy_kwh, amount_rappen, reference)
+		VALUES ($1, $2, $3, $4::numeric, $5, $6) ON CONFLICT (user_id, period) DO NOTHING`,
+		u.UserID, period.Start(time.UTC), u.UserEmail, billing.Decimal(u.EnergyKWh), gross, reference)
 	return err
+}
+
+// CustomerNumber returns the user's customer number, assigning the next
+// one on first use.
+func (s *Store) CustomerNumber(ctx context.Context, userID string) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `SELECT number FROM customers WHERE user_id = $1`, userID).Scan(&n)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return n, err
+	}
+	// ON CONFLICT covers a parallel first use; then read the winner's number.
+	err = s.pool.QueryRow(ctx, `INSERT INTO customers (user_id) VALUES ($1)
+		ON CONFLICT (user_id) DO NOTHING RETURNING number`, userID).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.pool.QueryRow(ctx, `SELECT number FROM customers WHERE user_id = $1`, userID).Scan(&n)
+	}
+	return n, err
 }
 
 // ReportSent reports whether the annual report for year was sent.

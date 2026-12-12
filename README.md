@@ -44,9 +44,15 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
   (VAT included; fixed or by date, e.g. quarterly), net amount, VAT and
   total, rounded to 5 Rappen.
 - **Swiss QR-bill** payment part following the Swiss Implementation
-  Guidelines 2.3: QR-IBAN with QR reference, structured addresses, QR code
-  with Swiss cross, receipt and payment part. IBAN, reference check digit and
-  field lengths are validated before anything is sent.
+  Guidelines 2.3: QR-IBAN with QR reference or IBAN with creditor
+  reference (ISO 11649), structured addresses, QR code with Swiss cross,
+  receipt and payment part. IBAN, reference check digits and field lengths
+  are validated before anything is sent.
+- **Own payment reference per invoice**: prefix (optional), customer number
+  and month, e.g. customer 4 for November 2026: QR reference
+  `00 00000 00000 00000 00420 26110` or creditor reference
+  `RF10 0000 0420 2611`. The customer number is assigned on the first
+  invoice and kept; the reference is stored with the invoice record.
 - **Annual report** with the monthly energy and costs of every user (for
   invoiced months exactly what was invoiced), sent only to the
   administrator (`REPORT_TO`).
@@ -91,7 +97,7 @@ runs all three on the same schedule.
 | --- | --- |
 | Zaptec account | a user with the owner role on the installation (Zaptec portal) |
 | SMTP account | STARTTLS on 587 or TLS on 465 |
-| QR-IBAN and QR reference | from the payee's bank (the QR reference is fixed for all invoices) |
+| IBAN or QR-IBAN | of the payee; references are generated per invoice |
 | Docker host | Docker Engine or Docker Desktop with Compose v2; amd64 or arm64 |
 | or Kubernetes | OpenShift 4 / Kubernetes 1.27+ (CronJob `timeZone`), a project/namespace and a token that may manage its resources |
 
@@ -159,8 +165,8 @@ values (the SIX sample payee).
 | `VAT_PERCENT` | yes | | VAT contained in the price, e.g. `8.1` |
 | `CREDITOR_NAME`, `CREDITOR_STREET`, `CREDITOR_BUILDING_NUMBER`, `CREDITOR_POSTCODE`, `CREDITOR_TOWN` | yes² | | payee |
 | `CREDITOR_COUNTRY` | | `CH` | |
-| `CREDITOR_IBAN` | yes | | QR-IBAN of the payee |
-| `PAYMENT_REFERENCE` | yes | | QR reference (27 digits) |
+| `CREDITOR_IBAN` | yes | | IBAN of the payee: a QR-IBAN gives QR references, a normal IBAN creditor references (RF) |
+| `PAYMENT_REFERENCE_PREFIX` | no | | digits in front of every reference (at most 12 with a QR-IBAN, 9 with an IBAN), e.g. a customer ID the bank requires |
 | `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property; the name is the Zaptec user's name |
 | `DEBTOR_COUNTRY` | | `CH` | |
 | `INVOICE_PLACE` | yes | | place in the date line |
@@ -372,7 +378,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 ## Limitations
 
 - One installation; prices change by date only (no time-of-use tariffs).
-- One QR reference for all invoices; payments are not matched automatically.
+- Payments are not matched automatically.
 - Only users with a Zaptec account are billed; sessions without a user are
   ignored.
 - The text of invoices and mails is German.

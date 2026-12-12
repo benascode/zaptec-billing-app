@@ -13,6 +13,7 @@ import (
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -42,10 +43,13 @@ type fakeStore struct {
 	reports  map[int]bool
 	recorded []billing.Recorded
 	locked   bool
+	refs     map[string]string // user+period -> reference
+	numbers  map[string]int64
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{sessions: map[string]zaptec.Session{}, invoices: map[string]bool{}, reports: map[int]bool{}}
+	return &fakeStore{sessions: map[string]zaptec.Session{}, invoices: map[string]bool{}, reports: map[int]bool{},
+		refs: map[string]string{}, numbers: map[string]int64{}}
 }
 
 func (s *fakeStore) LatestEnd(context.Context) (time.Time, error) {
@@ -79,9 +83,17 @@ func (s *fakeStore) InvoiceSent(_ context.Context, u string, p billing.Month) (b
 	return s.invoices[u+p.String()], nil
 }
 
-func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billing.Month, _ int64) error {
+func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billing.Month, _ int64, ref string) error {
 	s.invoices[u.UserID+p.String()] = true
+	s.refs[u.UserID+p.String()] = ref
 	return nil
+}
+
+func (s *fakeStore) CustomerNumber(_ context.Context, user string) (int64, error) {
+	if s.numbers[user] == 0 {
+		s.numbers[user] = int64(len(s.numbers) + 1)
+	}
+	return s.numbers[user], nil
 }
 
 func (s *fakeStore) Invoiced(context.Context, billing.Month, billing.Month) ([]billing.Recorded, error) {
@@ -122,8 +134,7 @@ func testConfig(t *testing.T, extra map[string]string) *config.Config {
 		"TARIFF_CHF_PER_KWH": "0.3277", "VAT_PERCENT": "8.1", "TARIFF_NAME": "Hochtarif",
 		"CREDITOR_NAME": "Robert Schneider AG", "CREDITOR_STREET": "Rue du Lac", "CREDITOR_BUILDING_NUMBER": "1268",
 		"CREDITOR_POSTCODE": "2501", "CREDITOR_TOWN": "Biel", "CREDITOR_IBAN": "CH4431999123000889012",
-		"PAYMENT_REFERENCE": "210000000003139471430009017",
-		"DEBTOR_STREET":     "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
+		"DEBTOR_STREET": "Grosse Marktgasse", "DEBTOR_BUILDING_NUMBER": "28", "DEBTOR_POSTCODE": "9400", "DEBTOR_TOWN": "Rorschach",
 		"INVOICE_PLACE": "Biel", "REPORT_TO": "admin@example.com",
 	}
 	for k, v := range extra {
@@ -404,5 +415,26 @@ func TestInvoiceUsesTariffSchedule(t *testing.T) {
 	b, _, _, _ := newApp(t, map[string]string{"TARIFF_CHF_PER_KWH": "", "TARIFF_SCHEDULE": "2026-11-10=0.20"})
 	if err := b.Invoice(context.Background(), november); err == nil || !strings.Contains(err.Error(), "anna") {
 		t.Errorf("session before the first price: %v", err)
+	}
+}
+
+func TestInvoiceReferences(t *testing.T) {
+	// QR-IBAN: QR reference with prefix, customer number and period.
+	a, _, st, _ := newApp(t, map[string]string{"PAYMENT_REFERENCE_PREFIX": "12"})
+	_ = a.Invoice(context.Background(), november)
+	anna, beat := st.refs["anna2026-11"], st.refs["beat2026-11"]
+	if len(anna) != 27 || anna[:2] != "12" || anna[20:26] != "202611" || anna == beat {
+		t.Errorf("QR references %q %q", anna, beat)
+	}
+	if err := qrbill.ValidateQRReference(anna); err != nil {
+		t.Error(err)
+	}
+	// IBAN: creditor reference.
+	b, _, st, _ := newApp(t, map[string]string{"CREDITOR_IBAN": "CH5800791123000889012"})
+	_ = b.Invoice(context.Background(), november)
+	if ref := st.refs["anna2026-11"]; !strings.HasPrefix(ref, "RF") || !strings.HasSuffix(ref, "000001202611") {
+		t.Errorf("creditor reference %q", ref)
+	} else if err := qrbill.ValidateCreditorReference(ref); err != nil {
+		t.Error(err)
 	}
 }
