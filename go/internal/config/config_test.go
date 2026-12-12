@@ -145,3 +145,39 @@ func TestPostgresTLSUsesHost(t *testing.T) {
 		t.Errorf("TLS %+v fallbacks %d password %q", cc.TLSConfig, len(cc.Fallbacks), cc.Password)
 	}
 }
+
+func TestTariffSchedule(t *testing.T) {
+	m := valid()
+	delete(m, "TARIFF_CHF_PER_KWH")
+	m["TARIFF_SCHEDULE"] = "2027-04-01=0.2120, 2026-10-01=0.2642 2027-01-01=0.2574,2027-10-01=0.2574"
+	c, err := LoadFrom(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.NeedInvoice(); err != nil {
+		t.Fatal(err)
+	}
+	p := c.Billing.Tariff.Prices
+	if len(p) != 4 || p[0].From.Format(time.RFC3339) != "2026-10-01T00:00:00+02:00" || p[2].PerKWh.FloatString(4) != "0.2120" {
+		t.Errorf("prices %+v", p)
+	}
+	for v, want := range map[string]string{
+		"2027-01-01=0.2574,2027-01-01=0.3": "twice",
+		"2027-01-01":                       "YYYY-MM-DD=price",
+		"2027-13-01=0.2":                   "YYYY-MM-DD=price",
+		"2027-01-01=-1":                    "positive",
+		"2027-01-01=0.2,2027-03-05=0.3,2027-03-10=0.4,2027-03-20=0.5": "do not fit",
+		"2027-03-05=0.3,2027-03-10=0.4,2027-03-20=0.5":                "",
+	} {
+		m["TARIFF_SCHEDULE"] = v
+		_, err := LoadFrom(env(m))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: error %v, want %q", v, err, want)
+		}
+	}
+	m["TARIFF_SCHEDULE"] = "2027-01-01=0.2574"
+	m["TARIFF_CHF_PER_KWH"] = "0.3"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("both set: %v", err)
+	}
+}

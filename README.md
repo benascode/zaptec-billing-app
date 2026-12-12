@@ -41,7 +41,8 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
   month are re-read, so corrections are picked up and voided or replaced
   sessions are removed.
 - **Monthly invoice per user** for the previous month: energy, price per kWh
-  (VAT included), net amount, VAT and total, rounded to 5 Rappen.
+  (VAT included; fixed or by date, e.g. quarterly), net amount, VAT and
+  total, rounded to 5 Rappen.
 - **Swiss QR-bill** payment part following the Swiss Implementation
   Guidelines 2.3: QR-IBAN with QR reference, structured addresses, QR code
   with Swiss cross, receipt and payment part. IBAN, reference check digit and
@@ -152,7 +153,8 @@ values (the SIX sample payee).
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `TARIFF_CHF_PER_KWH` | yes | | price per kWh, VAT included |
+| `TARIFF_CHF_PER_KWH` | one of the two | | price per kWh, VAT included |
+| `TARIFF_SCHEDULE` | one of the two | | prices by date: `YYYY-MM-DD=price` entries, comma-separated on one line; a price applies from 00:00 of its day until the next one; a session is priced by its end time |
 | `TARIFF_NAME` | yes | | shown on the invoice, e.g. `Hochtarif` |
 | `VAT_PERCENT` | yes | | VAT contained in the price, e.g. `8.1` |
 | `CREDITOR_NAME`, `CREDITOR_STREET`, `CREDITOR_BUILDING_NUMBER`, `CREDITOR_POSTCODE`, `CREDITOR_TOWN` | yes² | | payee |
@@ -322,9 +324,12 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   as `Retry-After` says.
 - **Parallel runs:** a second `invoice` (or `report`) while one is running
   stops with "another run is in progress".
-- **Tariff change:** set the new `TARIFF_CHF_PER_KWH` after the invoices of
-  the last month at the old price were sent; the annual report shows
-  invoiced months with their invoiced amounts.
+- **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
+  can be entered in advance, e.g. a whole year of quarterly prices). Keep
+  old entries as long as months at those prices may still be invoiced or
+  reported; the annual report shows invoiced months with their invoiced
+  amounts. A month with several prices gets one invoice line per price
+  (at most three).
 
 ## Security
 
@@ -366,7 +371,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 ## Limitations
 
-- One installation and one price per kWh (no time-of-use tariffs).
+- One installation; prices change by date only (no time-of-use tariffs).
 - One QR reference for all invoices; payments are not matched automatically.
 - Only users with a Zaptec account are billed; sessions without a user are
   ignored.

@@ -20,11 +20,14 @@ type Invoice struct {
 	Place      string         // place of issue ("Zürich, 01.12.2026")
 	Date       time.Time
 	Period     billing.Month
-	EnergyKWh  *big.Rat
-	Tariff     billing.Tariff
+	Location   *time.Location // time zone of the period
+	Bill       billing.Bill
+	VATPercent *big.Rat
 	TariffName string // e.g. "Hochtarif"
-	Amount     billing.Amount
 }
+
+// maxLines is how many price lines fit above the payment part.
+const maxLines = 3
 
 var monthNames = [...]string{"Januar", "Februar", "März", "April", "Mai", "Juni",
 	"Juli", "August", "September", "Oktober", "November", "Dezember"}
@@ -62,28 +65,34 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	c.textRight(cols[3]-2, y+2, "Betrag")
 	c.pdf.SetTextColor(0, 0, 0)
 
+	if n := len(inv.Bill.Lines); n == 0 || n > maxLines {
+		return nil, fmt.Errorf("invoice with %d price lines (1 to %d fit)", n, maxLines)
+	}
 	y += 11
 	c.font(false, 10)
-	c.text(cols[0]+2, y, "1")
-	c.text(cols[1]+2, y, billing.KWh(inv.EnergyKWh, 2))
-	desc := []string{
-		"Strom für die Ladestation, " + MonthName(inv.Period),
-		fmt.Sprintf("%s à CHF %s/kWh inkl. MwSt.", strings.TrimSpace(inv.TariffName), inv.Tariff.PricePerKWh.FloatString(4)),
+	for i, l := range inv.Bill.Lines {
+		head := "Strom für die Ladestation, " + MonthName(inv.Period)
+		if len(inv.Bill.Lines) > 1 {
+			head = "Strom " + span(l, inv.Period, inv.Location)
+		}
+		c.text(cols[0]+2, y, fmt.Sprint(i+1))
+		c.text(cols[1]+2, y, billing.KWh(l.EnergyKWh, 2))
+		c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(l.Net))
+		y = c.lines(cols[2]+2, y, lineH, head,
+			fmt.Sprintf("%s à CHF %s/kWh inkl. MwSt.", strings.TrimSpace(inv.TariffName), l.Price.PerKWh.FloatString(4))) + 2
 	}
-	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Amount.Net))
-	y = c.lines(cols[2]+2, y, lineH, desc...) + 2
 	c.pdf.SetStrokeColor(180, 180, 180)
 	c.line(left, y, right, y, 0.2)
 	y += 3
-	vat := strings.TrimRight(strings.TrimRight(inv.Tariff.VATPercent.FloatString(2), "0"), ".")
+	vat := strings.TrimRight(strings.TrimRight(inv.VATPercent.FloatString(2), "0"), ".")
 	c.text(cols[2]+2, y, "MwSt. "+vat+" %")
-	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Amount.VAT))
+	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Bill.VAT))
 	y += lineH + 2
 	c.line(left, y, right, y, 0.2)
 	y += 3
 	c.font(true, 10)
 	c.text(cols[2]+2, y, "Rechnungstotal")
-	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Amount.Gross))
+	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Bill.Gross))
 	y += lineH + 1
 	c.pdf.SetStrokeColor(0, 0, 0)
 	c.line(left, y, right, y, 0.4)
@@ -92,11 +101,24 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	c.paymentPart(qrbill.Bill{
 		IBAN:      inv.IBAN,
 		Creditor:  inv.Creditor,
-		Amount:    inv.Amount.Gross,
+		Amount:    inv.Bill.Gross,
 		Currency:  "CHF",
 		Debtor:    &debtor,
 		Reference: inv.Reference,
 		Message:   "Ladestation " + MonthName(inv.Period),
 	})
 	return c.bytes()
+}
+
+// span returns the days of the period a price line covers, e.g.
+// "01.03.–14.03.2027".
+func span(l billing.Line, m billing.Month, loc *time.Location) string {
+	from, to := m.Start(loc), m.End(loc)
+	if l.Price.From.After(from) {
+		from = l.Price.From.In(loc)
+	}
+	if !l.Until.IsZero() && l.Until.Before(to) {
+		to = l.Until.In(loc)
+	}
+	return from.Format("02.01.") + "–" + to.AddDate(0, 0, -1).Format("02.01.2006")
 }
