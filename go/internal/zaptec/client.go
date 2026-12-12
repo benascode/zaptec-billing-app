@@ -38,17 +38,21 @@ type Client struct {
 
 // Session is one finished charging session from /api/sessions/archived.
 type Session struct {
-	ID         string
-	UserID     string
-	UserEmail  string
-	UserName   string
-	ChargerID  string
-	DeviceID   string
-	TokenName  string
-	StartedAt  time.Time
-	EndedAt    time.Time
-	EnergyKWh  *big.Rat
-	EnergyText string // the API's decimal, stored as is
+	ID        string
+	UserID    string
+	UserEmail string
+	UserName  string
+	ChargerID string
+	DeviceID  string
+	// InstallationID is the installation the session was asked for (the
+	// API's value if it sends one); InstallationName is shown on invoices.
+	InstallationID   string
+	InstallationName string
+	TokenName        string
+	StartedAt        time.Time
+	EndedAt          time.Time
+	EnergyKWh        *big.Rat
+	EnergyText       string // the API's decimal, stored as is
 	// Invalid is set for voided sessions and sessions replaced by another
 	// one; they must not be billed.
 	Invalid bool
@@ -64,6 +68,8 @@ type apiSession struct {
 	ID                  string      `json:"id"`
 	AuthorizedUser      *apiUser    `json:"authorizedUser"`
 	ChargerID           string      `json:"chargerId"`
+	InstallationID      string      `json:"installationId"`
+	InstallationName    string      `json:"installationName"`
 	DeviceID            string      `json:"deviceId"`
 	TokenName           string      `json:"tokenName"`
 	StartDateTime       string      `json:"startDateTime"`
@@ -200,6 +206,9 @@ func (c *Client) ArchivedSessions(ctx context.Context, installationID string, fr
 			if err != nil {
 				return nil, fmt.Errorf("zaptec session %s: %w", s.ID, err)
 			}
+			if sess.InstallationID == "" {
+				sess.InstallationID = installationID
+			}
 			out = append(out, sess)
 		}
 		if !p.HasMore {
@@ -248,7 +257,8 @@ func convert(s apiSession) (Session, error) {
 		// Only the ID matters: the session is removed from the database.
 		return Session{ID: s.ID, Invalid: true}, nil
 	}
-	out := Session{ID: s.ID, ChargerID: s.ChargerID, DeviceID: s.DeviceID, TokenName: s.TokenName}
+	out := Session{ID: s.ID, ChargerID: s.ChargerID, DeviceID: s.DeviceID, TokenName: s.TokenName,
+		InstallationID: s.InstallationID, InstallationName: strings.TrimSpace(s.InstallationName)}
 	if u := s.AuthorizedUser; u != nil {
 		out.UserID = u.ID
 		out.UserEmail = strings.TrimSpace(u.Email)

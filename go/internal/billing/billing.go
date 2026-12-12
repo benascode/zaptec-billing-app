@@ -17,8 +17,12 @@ type Session struct {
 	UserID    string
 	UserName  string
 	UserEmail string
-	EndedAt   time.Time
-	EnergyKWh *big.Rat
+	// Installation of the charger; invoices show the name when a user
+	// charged at more than one.
+	InstallationID   string
+	InstallationName string
+	EndedAt          time.Time
+	EnergyKWh        *big.Rat
 }
 
 // Usage is the energy one user charged in a period. Name and e-mail are

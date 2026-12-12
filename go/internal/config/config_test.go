@@ -208,3 +208,27 @@ func TestPaymentReferenceSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallations(t *testing.T) {
+	m := valid()
+	delete(m, "ZAPTEC_INSTALLATION_ID")
+	m["ZAPTEC_INSTALLATION_IDS"] = "a, b c"
+	c, err := LoadFrom(env(m))
+	if err != nil || len(c.Zaptec.InstallationIDs) != 3 || c.NeedZaptec() != nil {
+		t.Errorf("ids %v, %v", c.Zaptec.InstallationIDs, err)
+	}
+	m["ZAPTEC_INSTALLATION_IDS"] = "a,a"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("duplicate: %v", err)
+	}
+	m["ZAPTEC_INSTALLATION_ID"], m["ZAPTEC_INSTALLATION_IDS"] = "a", "b"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("both: %v", err)
+	}
+	delete(m, "ZAPTEC_INSTALLATION_ID")
+	delete(m, "ZAPTEC_INSTALLATION_IDS")
+	c, _ = LoadFrom(env(m))
+	if err := c.NeedZaptec(); err == nil {
+		t.Error("no installation: no error")
+	}
+}

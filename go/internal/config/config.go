@@ -34,11 +34,11 @@ type Config struct {
 	LogoFile string
 
 	Zaptec struct {
-		BaseURL        string
-		Username       string
-		Password       string
-		InstallationID string
-		HistoryMonths  int
+		BaseURL         string
+		Username        string
+		Password        string
+		InstallationIDs []string
+		HistoryMonths   int
 	}
 
 	Database struct {
@@ -113,7 +113,7 @@ func LoadFrom(get Getenv) (*Config, error) {
 	c.Zaptec.BaseURL = r.str("ZAPTEC_API_URL", "https://api.zaptec.com")
 	c.Zaptec.Username = r.str("ZAPTEC_USERNAME", "")
 	c.Zaptec.Password = r.str("ZAPTEC_PASSWORD", "")
-	c.Zaptec.InstallationID = r.str("ZAPTEC_INSTALLATION_ID", "")
+	c.Zaptec.InstallationIDs = r.list("ZAPTEC_INSTALLATION_ID", "ZAPTEC_INSTALLATION_IDS")
 	c.Zaptec.HistoryMonths = r.integer("ZAPTEC_HISTORY_MONTHS", 13)
 
 	c.Database.URL = r.str("DATABASE_URL", "")
@@ -186,11 +186,16 @@ func LoadFrom(get Getenv) (*Config, error) {
 
 // NeedZaptec checks the settings of the collect step.
 func (c *Config) NeedZaptec() error {
-	return required(map[string]string{
-		"ZAPTEC_USERNAME":        c.Zaptec.Username,
-		"ZAPTEC_PASSWORD":        c.Zaptec.Password,
-		"ZAPTEC_INSTALLATION_ID": c.Zaptec.InstallationID,
-	})
+	if err := required(map[string]string{
+		"ZAPTEC_USERNAME": c.Zaptec.Username,
+		"ZAPTEC_PASSWORD": c.Zaptec.Password,
+	}); err != nil {
+		return err
+	}
+	if len(c.Zaptec.InstallationIDs) == 0 {
+		return errors.New("missing settings: ZAPTEC_INSTALLATION_ID or ZAPTEC_INSTALLATION_IDS")
+	}
+	return nil
 }
 
 // NeedMail checks the SMTP settings (not needed in dry-run mode).
@@ -395,6 +400,27 @@ func (r *reader) decimal(key string) *big.Rat {
 		r.fail(key, err)
 	}
 	return d
+}
+
+// list reads one value (oneKey) or a list separated by commas or spaces
+// (listKey); duplicates are an error.
+func (r *reader) list(oneKey, listKey string) []string {
+	one, many := r.str(oneKey, ""), r.str(listKey, "")
+	if one != "" && many != "" {
+		r.fail(listKey, fmt.Errorf("set either %s or %s, not both", oneKey, listKey))
+		return nil
+	}
+	if one != "" {
+		return []string{one}
+	}
+	out := strings.FieldsFunc(many, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+	for i, v := range out {
+		if slices.Contains(out[:i], v) {
+			r.fail(listKey, fmt.Errorf("%s appears twice", v))
+			return nil
+		}
+	}
+	return out
 }
 
 // maxPricesPerMonth is how many price lines fit on one invoice.

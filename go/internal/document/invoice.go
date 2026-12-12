@@ -70,10 +70,21 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	}
 	y += 11
 	c.font(false, 10)
+	prices := map[time.Time]bool{}
+	for _, l := range inv.Bill.Lines {
+		prices[l.Price.From] = true
+	}
 	for i, l := range inv.Bill.Lines {
 		head := "Strom für die Ladestation, " + MonthName(inv.Period)
 		if len(inv.Bill.Lines) > 1 {
-			head = "Strom " + span(l, inv.Period, inv.Location)
+			var parts []string
+			if inv.Bill.Installations > 1 {
+				parts = append(parts, installationName(l))
+			}
+			if len(prices) > 1 {
+				parts = append(parts, span(l, inv.Period, inv.Location))
+			}
+			head = "Strom " + strings.Join(parts, ", ")
 		}
 		c.text(cols[0]+2, y, fmt.Sprint(i+1))
 		c.text(cols[1]+2, y, billing.KWh(l.EnergyKWh, 2))
@@ -108,6 +119,18 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 		Message:   "Ladestation " + MonthName(inv.Period),
 	})
 	return c.bytes()
+}
+
+// installationName is the installation's name, or the start of its ID.
+func installationName(l billing.Line) string {
+	if l.InstallationName != "" {
+		return l.InstallationName
+	}
+	id := l.InstallationID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return "Installation " + id
 }
 
 // span returns the days of the period a price line covers, e.g.

@@ -65,6 +65,10 @@ var schema = []string{
 		sent_at        timestamptz NOT NULL DEFAULT now(),
 		PRIMARY KEY (user_id, period)
 	)`,
+	// Installation of the session (empty for sessions stored before; the
+	// next collect fetches their installation's history again).
+	`ALTER TABLE charge_sessions ADD COLUMN IF NOT EXISTS installation_id text NOT NULL DEFAULT ''`,
+	`ALTER TABLE charge_sessions ADD COLUMN IF NOT EXISTS installation_name text NOT NULL DEFAULT ''`,
 	// Payment reference of the invoice (empty for invoices sent before).
 	`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS reference text NOT NULL DEFAULT ''`,
 	// Customer numbers for the payment references; never reused.
@@ -100,11 +104,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	})
 }
 
-// LatestEnd returns the end of the most recent stored session, or the zero
-// time if there is none.
-func (s *Store) LatestEnd(ctx context.Context) (time.Time, error) {
+// LatestEnd returns the end of the most recent stored session of an
+// installation, or the zero time if there is none.
+func (s *Store) LatestEnd(ctx context.Context, installationID string) (time.Time, error) {
 	var t *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT max(ended_at) FROM charge_sessions`).Scan(&t); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT max(ended_at) FROM charge_sessions WHERE installation_id = $1`,
+		installationID).Scan(&t); err != nil {
 		return time.Time{}, err
 	}
 	if t == nil {
@@ -135,21 +140,25 @@ func (s *Store) Upsert(ctx context.Context, sessions []zaptec.Session) (int, err
 			energy = billing.Decimal(x.EnergyKWh)
 		}
 		batch.Queue(`INSERT INTO charge_sessions
-			(id, user_id, user_email, user_name, charger_id, device_id, token_name, started_at, ended_at, energy_kwh)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric)
+			(id, user_id, user_email, user_name, charger_id, device_id, token_name, installation_id, installation_name,
+			 started_at, ended_at, energy_kwh)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::numeric)
 			ON CONFLICT (id) DO UPDATE SET
 				user_id = EXCLUDED.user_id, user_email = EXCLUDED.user_email, user_name = EXCLUDED.user_name,
 				charger_id = EXCLUDED.charger_id, device_id = EXCLUDED.device_id, token_name = EXCLUDED.token_name,
+				installation_id = EXCLUDED.installation_id, installation_name = EXCLUDED.installation_name,
 				started_at = EXCLUDED.started_at, ended_at = EXCLUDED.ended_at, energy_kwh = EXCLUDED.energy_kwh,
 				updated_at = now()
 			WHERE (charge_sessions.user_id, charge_sessions.user_email, charge_sessions.user_name,
 			       charge_sessions.charger_id, charge_sessions.device_id, charge_sessions.token_name,
+			       charge_sessions.installation_id, charge_sessions.installation_name,
 			       charge_sessions.started_at, charge_sessions.ended_at, charge_sessions.energy_kwh)
 			   IS DISTINCT FROM (EXCLUDED.user_id, EXCLUDED.user_email, EXCLUDED.user_name,
 			       EXCLUDED.charger_id, EXCLUDED.device_id, EXCLUDED.token_name,
+			       EXCLUDED.installation_id, EXCLUDED.installation_name,
 			       EXCLUDED.started_at, EXCLUDED.ended_at, EXCLUDED.energy_kwh)`,
 			x.ID, x.UserID, x.UserEmail, x.UserName, x.ChargerID, x.DeviceID, x.TokenName,
-			started, x.EndedAt, energy)
+			x.InstallationID, x.InstallationName, started, x.EndedAt, energy)
 	}
 	if batch.Len() == 0 {
 		return 0, nil
@@ -175,7 +184,8 @@ func (s *Store) Upsert(ctx context.Context, sessions []zaptec.Session) (int, err
 
 // Sessions returns the sessions that ended in [from, to).
 func (s *Store) Sessions(ctx context.Context, from, to time.Time) ([]billing.Session, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, user_id, user_name, user_email, ended_at, energy_kwh::text
+	rows, err := s.pool.Query(ctx, `SELECT id, user_id, user_name, user_email, installation_id, installation_name,
+			ended_at, energy_kwh::text
 		FROM charge_sessions WHERE ended_at >= $1 AND ended_at < $2 ORDER BY ended_at, id`, from, to)
 	if err != nil {
 		return nil, err
@@ -185,7 +195,8 @@ func (s *Store) Sessions(ctx context.Context, from, to time.Time) ([]billing.Ses
 	for rows.Next() {
 		var x billing.Session
 		var energy string
-		if err := rows.Scan(&x.ID, &x.UserID, &x.UserName, &x.UserEmail, &x.EndedAt, &energy); err != nil {
+		if err := rows.Scan(&x.ID, &x.UserID, &x.UserName, &x.UserEmail, &x.InstallationID, &x.InstallationName,
+			&x.EndedAt, &energy); err != nil {
 			return nil, err
 		}
 		e, ok := new(big.Rat).SetString(energy)

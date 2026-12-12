@@ -12,7 +12,7 @@
 # zaptec-billing-app
 
 Bills the electricity of shared EV chargers. `zaptecctl` copies the charge
-history of a [Zaptec](https://zaptec.com) installation into PostgreSQL, sends
+history of one or more [Zaptec](https://zaptec.com) installations into PostgreSQL, sends
 every user a monthly invoice as PDF with a Swiss QR-bill and sends an annual
 report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
 (Mac, Raspberry Pi, Linux) with Docker Compose.
@@ -81,8 +81,10 @@ flowchart LR
 ```
 
 1. **collect** (hourly) reads the charge history and upserts it into
-   `charge_sessions`. The first run goes back `ZAPTEC_HISTORY_MONTHS`;
-   later runs start one month before the newest stored session.
+   `charge_sessions`, per installation. The first run goes back
+   `ZAPTEC_HISTORY_MONTHS`; later runs start one month before the newest
+   stored session of that installation (a newly added installation starts
+   with its full history).
 2. **invoice** (1st of the month, 06:00) collects first, sums the energy per
    user for the previous month (by the session's end time, `TZ`), prices it,
    renders the invoice with the QR-bill and mails it. Users who already got
@@ -103,7 +105,7 @@ runs all three on the same schedule.
 
 | What | Version / note |
 | --- | --- |
-| Zaptec account | a user with the owner role on the installation (Zaptec portal) |
+| Zaptec account | a user with the owner role on the installation(s) (Zaptec portal) |
 | SMTP account | STARTTLS on 587 or TLS on 465 |
 | IBAN or QR-IBAN | of the payee; references are generated per invoice |
 | Docker host | Docker Engine or Docker Desktop with Compose v2; amd64 or arm64 |
@@ -148,7 +150,8 @@ values (the SIX sample payee).
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `ZAPTEC_USERNAME`, `ZAPTEC_PASSWORD` | yes | | Zaptec portal user |
-| `ZAPTEC_INSTALLATION_ID` | yes | | installation ID (UUID) |
+| `ZAPTEC_INSTALLATION_ID` | one of the two | | installation ID (UUID) |
+| `ZAPTEC_INSTALLATION_IDS` | one of the two | | several installation IDs, comma-separated; a user who charged at more than one gets one invoice with a line per installation |
 | `ZAPTEC_HISTORY_MONTHS` | | `13` | how far the first collect run goes back |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | yes | | used by the postgres container and by zaptecctl |
 | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_SSLMODE` | | `localhost`, `5432`, `prefer` | set by `docker-compose/compose.yml` and the manifests |
@@ -373,6 +376,11 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   as `Retry-After` says.
 - **Parallel runs:** a second `invoice` (or `report`) while one is running
   stops with "another run is in progress".
+- **Upgrade from 1.0.x:** the first collect after the upgrade fetches the
+  last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
+  session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
+  reference). Invoices sent before keep no reference and are not tracked
+  by `payments`.
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or
@@ -422,7 +430,8 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 ## Limitations
 
-- One installation; prices change by date only (no time-of-use tariffs).
+- Prices change by date only (no time-of-use tariffs).
+- At most three invoice lines per user and month (installation × price).
 - Payments are matched only from bank files imported by hand (no bank
   interface such as EBICS); no payment reminders.
 - Only users with a Zaptec account are billed; sessions without a user are
