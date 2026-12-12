@@ -67,6 +67,7 @@ type Config struct {
 		Creditor        qrbill.Address
 		IBAN            string
 		ReferencePrefix string         // digits put in front of every payment reference
+		AccountIBAN     string         // account the bank books payments on, if not IBAN
 		Debtor          qrbill.Address // street, building, post code, town of the property; name per user
 		Place           string
 		Signature       string
@@ -147,6 +148,13 @@ func LoadFrom(get Getenv) (*Config, error) {
 	}
 	c.Billing.IBAN = r.str("CREDITOR_IBAN", "")
 	c.Billing.ReferencePrefix = r.str("PAYMENT_REFERENCE_PREFIX", "")
+	if v := r.str("PAYMENT_ACCOUNT_IBAN", ""); v != "" {
+		v = strings.ToUpper(strings.ReplaceAll(v, " ", ""))
+		if err := qrbill.ValidateIBAN(v); err != nil {
+			r.fail("PAYMENT_ACCOUNT_IBAN", err)
+		}
+		c.Billing.AccountIBAN = v
+	}
 	if r.str("PAYMENT_REFERENCE", "") != "" {
 		r.fail("PAYMENT_REFERENCE", errors.New("no longer used: every invoice gets its own reference (optional PAYMENT_REFERENCE_PREFIX)"))
 	}
@@ -421,7 +429,7 @@ func (r *reader) list(oneKey, listKey string) []string {
 	out := splitList(many)
 	for i, v := range out {
 		if slices.Contains(out[:i], v) {
-			r.fail(listKey, fmt.Errorf("%s appears twice", v))
+			r.fail(listKey, fmt.Errorf("entry %d appears twice", i+1)) // values may be secret
 			return nil
 		}
 	}
@@ -440,15 +448,16 @@ func (r *reader) language(key string) i18n.T {
 // spaces.
 func (r *reader) userLanguages(key string) map[string]i18n.T {
 	out := map[string]i18n.T{}
-	for _, e := range splitList(r.str(key, "")) {
+	// Errors name the entry by number: addresses must not reach CI logs.
+	for i, e := range splitList(r.str(key, "")) {
 		addr, lang, ok := strings.Cut(e, "=")
 		if !ok || !strings.Contains(addr, "@") {
-			r.fail(key, fmt.Errorf("%q: want address=language", e))
+			r.fail(key, fmt.Errorf("entry %d: want address=language", i+1))
 			return nil
 		}
 		t, err := i18n.For(strings.ToLower(lang))
 		if err != nil {
-			r.fail(key, fmt.Errorf("%s: %w", addr, err))
+			r.fail(key, fmt.Errorf("entry %d: %w", i+1, err))
 			return nil
 		}
 		out[strings.ToLower(addr)] = t
@@ -535,4 +544,18 @@ func (r *reader) clock(key string, def Clock) Clock {
 		return def
 	}
 	return Clock{t.Hour(), t.Minute()}
+}
+
+// PaymentAccount returns the IBAN incoming payments must be booked on:
+// PAYMENT_ACCOUNT_IBAN, else CREDITOR_IBAN unless it is a QR-IBAN (the
+// bank books QR-IBAN payments on another IBAN). Empty means not checked.
+func (c *Config) PaymentAccount() string {
+	if c.Billing.AccountIBAN != "" {
+		return c.Billing.AccountIBAN
+	}
+	iban := strings.ToUpper(strings.ReplaceAll(c.Billing.IBAN, " ", ""))
+	if iban == "" || qrbill.IsQRIBAN(iban) {
+		return ""
+	}
+	return iban
 }

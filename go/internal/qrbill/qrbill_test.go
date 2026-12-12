@@ -144,3 +144,16 @@ func TestBuildReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateIBAN(t *testing.T) {
+	for iban, ok := range map[string]bool{
+		"CH5604835012345678009": true,
+		"CH840483501234567801A": true,  // letters are allowed in the account number
+		"CH410A835012345678009": false, // but not in the institution ID
+		"DE5604835012345678009": false,
+	} {
+		if err := ValidateIBAN(iban); (err == nil) != ok {
+			t.Errorf("%s: %v", iban, err)
+		}
+	}
+}

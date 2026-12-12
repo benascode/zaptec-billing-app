@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/document"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
@@ -96,12 +98,15 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 		return err
 	}
 	defer unlock()
+	// Every installation is tried, so one that fails does not hold up the
+	// others; the error names all that failed.
+	var errs []error
 	for _, id := range a.Cfg.Zaptec.InstallationIDs {
 		if err := a.collectInstallation(ctx, id, since); err != nil {
-			return fmt.Errorf("installation %s: %w", id, err)
+			errs = append(errs, fmt.Errorf("installation %s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // collectInstallation fetches one installation from one month before its
@@ -188,6 +193,16 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 	sent := 0
 	for _, u := range billing.SumByUser(sessions) {
 		l := a.log().With("period", period.String(), "user", u.UserID)
+		// Checked before pricing: a sent invoice stays as it is even if
+		// the price list changed since.
+		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
+		if err != nil {
+			return fmt.Errorf("read invoice record: %w", err)
+		}
+		if done && !a.Cfg.DryRun {
+			l.Info("invoice already sent")
+			continue
+		}
 		bill, err := b.Tariff.Bill(u.Sessions)
 		if err != nil {
 			l.Error("invoice not priced", "error", err)
@@ -196,14 +211,6 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 		}
 		if bill.Gross == 0 {
 			l.Info("nothing to bill")
-			continue
-		}
-		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
-		if err != nil {
-			return fmt.Errorf("read invoice record: %w", err)
-		}
-		if done && !a.Cfg.DryRun {
-			l.Info("invoice already sent")
 			continue
 		}
 		if u.UserEmail == "" {
@@ -351,6 +358,18 @@ func (a *App) ImportPayments(ctx context.Context, r io.Reader) (camt.Result, int
 	res, err := camt.Parse(r)
 	if err != nil {
 		return camt.Result{}, 0, err
+	}
+	// Payments booked on another account of the same file are not ours.
+	if account := a.Cfg.PaymentAccount(); account != "" {
+		mine := res.Payments[:0]
+		for _, p := range res.Payments {
+			if p.Account != "" && p.Account != account {
+				res.Skipped = append(res.Skipped, fmt.Sprintf("payment %s: booked on another account (%s)", p.ID, qrbill.FormatIBAN(p.Account)))
+				continue
+			}
+			mine = append(mine, p)
+		}
+		res.Payments = mine
 	}
 	added, err := a.Store.AddPayments(ctx, res.Payments)
 	if err != nil {

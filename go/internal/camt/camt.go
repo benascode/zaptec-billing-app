@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
 // MaxSize is the largest file accepted (bank files are far smaller).
@@ -28,6 +30,7 @@ type Payment struct {
 	Currency  string    // ISO 4217
 	BookedOn  time.Time // booking date (00:00 UTC)
 	Debtor    string    // name of the payer, if the bank sends it
+	Account   string    // IBAN the payment was booked on, if the file names it
 }
 
 // Result is the content of one file.
@@ -47,8 +50,9 @@ type date struct {
 }
 
 type status struct {
-	Text string `xml:",chardata"` // camt.05x.001.04 and older
-	Cd   string `xml:"Cd"`        // .08 and newer
+	Text  string `xml:",chardata"` // camt.05x.001.04 and older
+	Cd    string `xml:"Cd"`        // .08 and newer
+	Prtry string `xml:"Prtry"`
 }
 
 type tx struct {
@@ -72,13 +76,14 @@ type entry struct {
 	Txs         []tx   `xml:"NtryDtls>TxDtls"`
 }
 
+type report struct {
+	IBAN    string  `xml:"Acct>Id>IBAN"`
+	Entries []entry `xml:"Ntry"`
+}
+
 type document struct {
-	Notifications []struct {
-		Entries []entry `xml:"Ntry"`
-	} `xml:"BkToCstmrDbtCdtNtfctn>Ntfctn"`
-	Statements []struct {
-		Entries []entry `xml:"Ntry"`
-	} `xml:"BkToCstmrStmt>Stmt"`
+	Notifications []report `xml:"BkToCstmrDbtCdtNtfctn>Ntfctn"`
+	Statements    []report `xml:"BkToCstmrStmt>Stmt"`
 }
 
 // Parse reads one camt.053 or camt.054 file.
@@ -94,19 +99,17 @@ func Parse(r io.Reader) (Result, error) {
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		return Result{}, fmt.Errorf("not a camt file: %w", err)
 	}
-	var entries []entry
-	for _, n := range doc.Notifications {
-		entries = append(entries, n.Entries...)
-	}
-	for _, s := range doc.Statements {
-		entries = append(entries, s.Entries...)
-	}
 	if len(doc.Notifications) == 0 && len(doc.Statements) == 0 {
 		return Result{}, errors.New("not a camt.053 or camt.054 file (no statement or notification)")
 	}
 	var res Result
-	for i, e := range entries {
-		res.add(i, e)
+	i := 0
+	for _, rep := range append(doc.Notifications, doc.Statements...) {
+		account := strings.ToUpper(strings.ReplaceAll(clean(rep.IBAN, 42), " ", ""))
+		for _, e := range rep.Entries {
+			res.add(i, account, e)
+			i++
+		}
 	}
 	return res, nil
 }
@@ -115,20 +118,28 @@ func (res *Result) skip(format string, args ...any) {
 	res.Skipped = append(res.Skipped, fmt.Sprintf(format, args...))
 }
 
-func (res *Result) add(i int, e entry) {
+func (res *Result) add(i int, account string, e entry) {
 	name := fmt.Sprintf("entry %d", i+1)
 	if ref := clean(e.AcctSvcrRef, 35); ref != "" {
 		name += " (" + ref + ")"
 	}
 	switch {
+	case e.CdtDbtInd == "DBIT" && e.RvslInd:
+		// The bank took back an incoming payment that may be imported.
+		res.skip("%s: reversal of an incoming payment, check the invoice by hand", name)
+		return
 	case e.CdtDbtInd != "CRDT":
 		return // outgoing payments are of no interest
 	case e.RvslInd:
 		res.skip("%s: reversal", name)
 		return
 	}
-	if st := clean(e.Sts.Cd+e.Sts.Text, 4); st != "" && st != "BOOK" {
-		res.skip("%s: status %s, not booked", name, st)
+	if st := clean(e.Sts.Cd+e.Sts.Prtry+e.Sts.Text, 8); st != "BOOK" {
+		res.skip("%s: status %q, not booked", name, st)
+		return
+	}
+	if e.Amt.Ccy != "CHF" {
+		res.skip("%s: booked in %s", name, clean(e.Amt.Ccy, 3))
 		return
 	}
 	booked, err := parseDate(e.BookgDt)
@@ -169,16 +180,20 @@ func (res *Result) add(i int, e entry) {
 			res.skip("%s: %v", tname, err)
 			continue
 		}
+		if len(t.Refs) > 1 {
+			res.skip("%s: CHF %s for %d references, check by hand", tname, billingAmount(rappen), len(t.Refs))
+			continue
+		}
 		ref := ""
-		if len(t.Refs) > 0 {
+		if len(t.Refs) == 1 {
 			ref = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.Refs[0]), " ", ""))
 		}
 		if ref == "" {
 			res.skip("%s: CHF %s without a reference", tname, billingAmount(rappen))
 			continue
 		}
-		if len(ref) > maxRef || strings.Trim(ref, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
-			res.skip("%s: reference is not a QR or creditor reference", tname)
+		if qrbill.ValidateQRReference(ref) != nil && qrbill.ValidateCreditorReference(ref) != nil {
+			res.skip("%s: CHF %s, reference is not a valid QR or creditor reference", tname, billingAmount(rappen))
 			continue
 		}
 		debtor := clean(t.Debtor+t.DebtorPty, 140)
@@ -196,12 +211,9 @@ func (res *Result) add(i int, e entry) {
 			id = "sha256:" + hex.EncodeToString(sum[:16])
 		}
 		res.Payments = append(res.Payments, Payment{ID: id, Reference: ref, Amount: rappen,
-			Currency: amt.Ccy, BookedOn: booked, Debtor: debtor})
+			Currency: amt.Ccy, BookedOn: booked, Debtor: debtor, Account: account})
 	}
 }
-
-// maxRef is the longest reference ISO 20022 allows.
-const maxRef = 35
 
 // clean removes control and format characters (a payer's name must not
 // carry terminal escape sequences into "payments open") and cuts s to n

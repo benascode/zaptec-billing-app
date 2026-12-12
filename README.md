@@ -181,6 +181,7 @@ values (the SIX sample payee).
 | `CREDITOR_COUNTRY` | | `CH` | |
 | `CREDITOR_IBAN` | yes | | IBAN of the payee: a QR-IBAN gives QR references, a normal IBAN creditor references (RF) |
 | `PAYMENT_REFERENCE_PREFIX` | no | | digits in front of every reference (at most 12 with a QR-IBAN, 9 with an IBAN), e.g. a customer ID the bank requires |
+| `PAYMENT_ACCOUNT_IBAN` | no | `CREDITOR_IBAN` (not checked with a QR-IBAN) | account the bank books the payments on; `payments import` skips payments to other accounts in the same file. With a QR-IBAN set the IBAN of the account behind it |
 | `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property; the name is the Zaptec user's name |
 | `DEBTOR_COUNTRY` | | `CH` | |
 | `INVOICE_PLACE` | yes | | place in the date line |
@@ -196,7 +197,7 @@ values (the SIX sample payee).
 | `COLLECT_INTERVAL` | | `1h` | `run` only |
 | `INVOICE_DAY`, `INVOICE_TIME` | | `1`, `06:00` | `run` only (CronJob: `openshift/cronjobs.yml`) |
 | `REPORT_TIME` | | `07:00` | `run` only, on 1 January |
-| `TZ` | | `Europe/Zurich` | months and schedule |
+| `TZ` | | `Europe/Zurich` | months and schedule (Compose; the OpenShift CronJobs use `Europe/Zurich`) |
 | `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing; records no invoice, but assigns customer numbers (they are kept for the real run) |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
@@ -259,9 +260,11 @@ oc run zaptec-payments --rm -i --restart=Never --image="$image" \
   < ~/Downloads/camt054.xml
 ```
 
-Only booked credits in CHF with a structured reference count; reversals,
-pending entries, other currencies and payments without a reference are
-listed as skipped. Import either the camt.054 or the camt.053 files of an
+Only booked credits in CHF with one valid QR or creditor reference on the
+payment account (`PAYMENT_ACCOUNT_IBAN`) count. Reversals, pending entries,
+other currencies, payments without or with several references and
+payments to other accounts are listed as skipped; a reversal of an
+imported payment has to be checked by hand. Import either the camt.054 or the camt.053 files of an
 account, not both: the bank may give the same payment different
 references in the two, and it would count twice (`payments open` then
 shows the invoice as overpaid). Invoices sent before references existed are not
@@ -388,7 +391,8 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
   session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
   reference). Invoices sent before keep no reference and are not tracked
-  by `payments`.
+  by `payments`. Going back to 1.0.x needs `PAYMENT_REFERENCE` again (and
+  in the names list of the deploy workflow).
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or
@@ -440,6 +444,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 - Prices change by date only (no time-of-use tariffs).
 - At most three invoice lines per user and month (installation × price).
+- One property address (`DEBTOR_*`) for all installations and users.
 - Payments are matched only from bank files imported by hand (no bank
   interface such as EBICS); no payment reminders.
 - Only users with a Zaptec account are billed; sessions without a user are

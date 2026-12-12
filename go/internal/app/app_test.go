@@ -26,6 +26,7 @@ type fakeAPI struct {
 	calls    [][2]time.Time
 	insts    []string // installation of each call
 	err      error
+	failInst string // installation whose calls fail
 }
 
 func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time.Time) ([]zaptec.Session, error) {
@@ -33,6 +34,9 @@ func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time
 	f.insts = append(f.insts, inst)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if inst == f.failInst {
+		return nil, errors.New("installation down")
 	}
 	var out []zaptec.Session
 	for _, s := range f.sessions {
@@ -539,5 +543,36 @@ func TestInvoiceInUserLanguage(t *testing.T) {
 				t.Errorf("German mail %q / %q", msg.Subject, msg.Body)
 			}
 		}
+	}
+}
+
+func TestImportPaymentsChecksAccount(t *testing.T) {
+	data, err := os.ReadFile("../camt/testdata/camt054.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(string(data), "<Ntfctn>", "<Ntfctn><Acct><Id><IBAN>CH56 0483 5012 3456 7800 9</IBAN></Id></Acct>", 1)
+	for account, want := range map[string]int{"CH5604835012345678009": 2, "CH93 0076 2011 6238 5295 7": 0} {
+		a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": account})
+		res, _, err := a.ImportPayments(context.Background(), strings.NewReader(doc))
+		if err != nil || len(res.Payments) != want {
+			t.Errorf("%s: %d payments, %v", account, len(res.Payments), err)
+		}
+		if want == 0 && !strings.Contains(strings.Join(res.Skipped, "\n"), "booked on another account (CH56 0483 5012 3456 7800 9)") {
+			t.Errorf("skipped %q", res.Skipped)
+		}
+	}
+}
+
+func TestCollectContinuesAfterFailedInstallation(t *testing.T) {
+	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
+	api.failInst = "inst-a"
+	api.sessions = []zaptec.Session{{ID: "b1", UserID: "anna", InstallationID: "inst-b", EndedAt: zurich(2026, 11, 3, 8), EnergyKWh: rat("2")}}
+	err := a.Collect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "installation inst-a") || strings.Contains(err.Error(), "inst-b") {
+		t.Errorf("err = %v", err)
+	}
+	if len(st.sessions) != 1 {
+		t.Errorf("inst-b not collected: %d sessions", len(st.sessions))
 	}
 }
