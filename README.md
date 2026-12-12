@@ -43,6 +43,9 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
 - **Monthly invoice per user** for the previous month: energy, price per kWh
   (VAT included; fixed or by date, e.g. quarterly), net amount, VAT and
   total, rounded to 5 Rappen.
+- **Invoices, report and mails in German, French, Italian or English**,
+  per user if needed; the payment part uses the labels of the SIX style
+  guide in each language.
 - **Swiss QR-bill** payment part following the Swiss Implementation
   Guidelines 2.3: QR-IBAN with QR reference or IBAN with creditor
   reference (ISO 11649), structured addresses, QR code with Swiss cross,
@@ -178,6 +181,7 @@ values (the SIX sample payee).
 | `CREDITOR_COUNTRY` | | `CH` | |
 | `CREDITOR_IBAN` | yes | | IBAN of the payee: a QR-IBAN gives QR references, a normal IBAN creditor references (RF) |
 | `PAYMENT_REFERENCE_PREFIX` | no | | digits in front of every reference (at most 12 with a QR-IBAN, 9 with an IBAN), e.g. a customer ID the bank requires |
+| `PAYMENT_ACCOUNT_IBAN` | no | `CREDITOR_IBAN` (not checked with a QR-IBAN) | account the bank books the payments on; `payments import` skips payments to other accounts in the same file. With a QR-IBAN set the IBAN of the account behind it |
 | `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property; the name is the Zaptec user's name |
 | `DEBTOR_COUNTRY` | | `CH` | |
 | `INVOICE_PLACE` | yes | | place in the date line |
@@ -187,12 +191,14 @@ values (the SIX sample payee).
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `REPORT_TO` | yes³ | | recipient of the annual report (the only one: it shows every user's usage) |
-| `REPORT_SALUTATION`, `REPORT_TITLE` | | `Guten Tag`, empty | first line of the mail, subtitle of the report |
+| `REPORT_SALUTATION`, `REPORT_TITLE` | | greeting of the language, empty | first line of the mail, subtitle of the report |
+| `INVOICE_LANGUAGE` | | `de` | language of invoices, report and mails: `de`, `fr`, `it` or `en` |
+| `USER_LANGUAGES` | | | other languages per user, e.g. `anne@example.com=fr,bob@example.com=en` (Zaptec has no language per user) |
 | `COLLECT_INTERVAL` | | `1h` | `run` only |
 | `INVOICE_DAY`, `INVOICE_TIME` | | `1`, `06:00` | `run` only (CronJob: `openshift/cronjobs.yml`) |
 | `REPORT_TIME` | | `07:00` | `run` only, on 1 January |
-| `TZ` | | `Europe/Zurich` | months and schedule |
-| `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing |
+| `TZ` | | `Europe/Zurich` | months and schedule (Compose; the OpenShift CronJobs use `Europe/Zurich`) |
+| `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing; records no invoice, but assigns customer numbers (they are kept for the real run) |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
 | `ZAPTEC_BILLING_VERSION` | | `1.0.1` | image tag used by `docker-compose/compose.yml` |
@@ -254,9 +260,14 @@ oc run zaptec-payments --rm -i --restart=Never --image="$image" \
   < ~/Downloads/camt054.xml
 ```
 
-Only booked credits in CHF with a structured reference count; reversals,
-pending entries, other currencies and payments without a reference are
-listed as skipped. Invoices sent before references existed are not
+Only booked credits in CHF with one valid QR or creditor reference on the
+payment account (`PAYMENT_ACCOUNT_IBAN`) count. Reversals, pending entries,
+other currencies, payments without or with several references and
+payments to other accounts are listed as skipped; a reversal of an
+imported payment has to be checked by hand. Import either the camt.054 or the camt.053 files of an
+account, not both: the bank may give the same payment different
+references in the two, and it would count twice (`payments open` then
+shows the invoice as overpaid). Invoices sent before references existed are not
 tracked.
 
 ## Deployment to OpenShift
@@ -380,7 +391,10 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
   session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
   reference). Invoices sent before keep no reference and are not tracked
-  by `payments`.
+  by `payments`. Going back to 1.0.x needs its settings again: a QR-IBAN,
+  `PAYMENT_REFERENCE`, `ZAPTEC_INSTALLATION_ID` and `TARIFF_CHF_PER_KWH`,
+  each as secret and in the `env` and names list of the deploy workflow
+  (or the 1.0.x workflow).
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or
@@ -432,11 +446,13 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 - Prices change by date only (no time-of-use tariffs).
 - At most three invoice lines per user and month (installation × price).
+- One property address (`DEBTOR_*`) for all installations and users.
 - Payments are matched only from bank files imported by hand (no bank
   interface such as EBICS); no payment reminders.
 - Only users with a Zaptec account are billed; sessions without a user are
   ignored.
-- The text of invoices and mails is German.
+- Invoice and mail texts in German, French, Italian and English only;
+  amounts and dates use the Swiss format in every language.
 
 ## Development
 
@@ -444,7 +460,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 cd go
 go test ./...                       # store tests need TEST_DATABASE_URL
 TEST_DATABASE_URL=postgres://test:test@localhost:5432/test?sslmode=disable go test ./internal/store
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
 DOCUMENT_OUT=/tmp go test -run 'TestRender(Invoice|Report)$' ./internal/document   # sample PDFs
 cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 ```
@@ -461,6 +477,7 @@ cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 | `go/internal/store/` | PostgreSQL schema and queries |
 | `go/internal/mail/` | SMTP and dry-run output |
 | `go/internal/config/` | environment variables and their checks |
+| `go/internal/i18n/` | texts in German, French, Italian, English (`locales/*.json`) |
 | `dockerfiles/Dockerfile` | multi-arch image (distroless), build context `go/` |
 | `docker-compose/` | `compose.yml`, `.env.example`, `output/`, `logo/` |
 | `openshift/` | Kubernetes/OpenShift manifests (kustomize) |

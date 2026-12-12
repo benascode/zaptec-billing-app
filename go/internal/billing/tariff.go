@@ -20,10 +20,8 @@ type Tariff struct {
 	VATPercent *big.Rat // e.g. 8.1
 }
 
-// Flat returns a tariff with one price that always applies.
-func Flat(perKWh, vatPercent *big.Rat) Tariff {
-	return Tariff{Prices: []Price{{PerKWh: perKWh}}, VATPercent: vatPercent}
-}
+// MaxLines is how many lines (installation × price) fit on one invoice.
+const MaxLines = 3
 
 // PriceAt returns the index of the price that applies at t.
 func (t Tariff) PriceAt(at time.Time) (int, bool) {

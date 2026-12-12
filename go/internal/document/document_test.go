@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
@@ -19,7 +20,7 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = billing.Flat(rat("0.3277"), rat("8.1"))
+var tariff = billing.Tariff{Prices: []billing.Price{{PerKWh: rat("0.3277")}}, VATPercent: rat("8.1")}
 
 func sampleInvoice() Invoice {
 	bill, err := tariff.Bill([]billing.Session{{ID: "s", EndedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), EnergyKWh: rat("152.346")}})
@@ -167,7 +168,54 @@ func TestRenderInvoiceWithTwoInstallations(t *testing.T) {
 		t.Fatal(err)
 	}
 	save(t, "invoice-installations.pdf", pdf)
-	if got := installationName(billing.Line{InstallationID: "0123456789abcdef"}); got != "Installation 01234567" {
+	if got := installationName(i18n.T{}, billing.Line{InstallationID: "0123456789abcdef"}); got != "Installation 01234567" {
 		t.Errorf("fallback name %q", got)
+	}
+}
+
+func TestRenderInFrench(t *testing.T) {
+	fr, err := i18n.For("fr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := sampleInvoice()
+	inv.Text = fr
+	pdf, err := RenderInvoice(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(t, "invoice-fr.pdf", pdf)
+	if got := MonthName(fr, inv.Period); got != "novembre 2026" {
+		t.Errorf("month %q", got)
+	}
+	rep, err := RenderReport(Report{Year: 2026, Date: time.Now(), Text: fr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(t, "report-fr.pdf", rep)
+}
+
+// The longest description of every language leaves room for a large amount
+// in the same row.
+func TestInvoiceTextsFit(t *testing.T) {
+	const left, right = 20.0, pageW - 20
+	descX, amountRight := left+45+2, right-2
+	c := newCanvas("t", time.Now())
+	c.font(false, 10)
+	amount := c.width("CHF 99'999.95")
+	for _, lang := range i18n.Languages {
+		tr, _ := i18n.For(lang)
+		for m := time.January; m <= time.December; m++ {
+			month := tr.Month(2026, m)
+			for _, s := range []string{
+				tr.F("invoice.line.single", month),
+				tr.F("invoice.line.multi", "Tiefgarage Nord-West, 01.09.–30.09.2026"),
+				tr.F("invoice.line.price", "Hochtarif Sommer", "0.2574"),
+			} {
+				if w := c.width(s); descX+w > amountRight-amount-3 {
+					t.Errorf("%s: %q is %.1f mm wide, %.1f mm fit", lang, s, w, amountRight-amount-3-descX)
+				}
+			}
+		}
 	}
 }

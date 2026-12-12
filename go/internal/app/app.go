@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/document"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
+	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
@@ -96,12 +98,15 @@ func (a *App) collect(ctx context.Context, since time.Time) error {
 		return err
 	}
 	defer unlock()
+	// Every installation is tried, so one that fails does not hold up the
+	// others; the error names all that failed.
+	var errs []error
 	for _, id := range a.Cfg.Zaptec.InstallationIDs {
 		if err := a.collectInstallation(ctx, id, since); err != nil {
-			return fmt.Errorf("installation %s: %w", id, err)
+			errs = append(errs, fmt.Errorf("installation %s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // collectInstallation fetches one installation from one month before its
@@ -188,6 +193,16 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 	sent := 0
 	for _, u := range billing.SumByUser(sessions) {
 		l := a.log().With("period", period.String(), "user", u.UserID)
+		// Checked before pricing: a sent invoice stays as it is even if
+		// the price list changed since.
+		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
+		if err != nil {
+			return fmt.Errorf("read invoice record: %w", err)
+		}
+		if done && !a.Cfg.DryRun {
+			l.Info("invoice already sent")
+			continue
+		}
 		bill, err := b.Tariff.Bill(u.Sessions)
 		if err != nil {
 			l.Error("invoice not priced", "error", err)
@@ -196,14 +211,6 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 		}
 		if bill.Gross == 0 {
 			l.Info("nothing to bill")
-			continue
-		}
-		done, err := a.Store.InvoiceSent(ctx, u.UserID, period)
-		if err != nil {
-			return fmt.Errorf("read invoice record: %w", err)
-		}
-		if done && !a.Cfg.DryRun {
-			l.Info("invoice already sent")
 			continue
 		}
 		if u.UserEmail == "" {
@@ -223,23 +230,25 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 		}
 		debtor := b.Debtor
 		debtor.Name = displayName(u)
+		t := a.Cfg.LanguageFor(u.UserEmail)
 		pdf, err := document.RenderInvoice(document.Invoice{
 			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: ref,
 			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period, Location: loc,
-			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName,
+			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName, Text: t,
 		})
 		if err != nil {
 			l.Error("invoice not rendered", "error", err)
 			failed = append(failed, u.UserID)
 			continue
 		}
-		month := document.MonthName(period)
+		month := document.MonthName(t, period)
 		msg := mail.Message{
 			To:      []string{u.UserEmail},
-			Subject: "Rechnung Ladestation " + month,
-			Body: fmt.Sprintf("Guten Tag %s\n\nIm Anhang finden Sie die Rechnung für den Strom, den Sie im %s an der Ladestation bezogen haben (%s kWh, CHF %s).\n\nFreundliche Grüsse\n%s\n",
-				debtor.Name, month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross), b.Signature),
-			Attachments: []mail.Attachment{{Name: fmt.Sprintf("Rechnung-%s-%s.pdf", period, fileName(u)), Data: pdf}},
+			Subject: t.F("mail.invoice.subject", month),
+			Body: fmt.Sprintf("%s %s\n\n%s\n\n%s\n%s\n", t.S("mail.salutation"), debtor.Name,
+				t.F("mail.invoice.body", month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross)),
+				t.S("mail.regards"), b.Signature),
+			Attachments: []mail.Attachment{{Name: t.F("invoice.file", period, fileName(u)), Data: pdf}},
 		}
 		if err := a.Mail.Send(ctx, msg); err != nil {
 			l.Error("invoice not sent", "error", err)
@@ -298,8 +307,10 @@ func (a *App) Report(ctx context.Context, year int) error {
 	if err != nil {
 		return fmt.Errorf("price the annual report: %w", err)
 	}
+	t := a.Cfg.Billing.Language
 	pdf, err := document.RenderReport(document.Report{
 		LogoFile: a.Cfg.LogoFile, Title: a.Cfg.Report.Title, Year: year, Date: a.now().In(loc), Users: users,
+		Text: t,
 	})
 	if err != nil {
 		return fmt.Errorf("render report: %w", err)
@@ -316,14 +327,18 @@ func (a *App) Report(ctx context.Context, year int) error {
 	}
 	openText := ""
 	if open > 0 {
-		openText = fmt.Sprintf(" Noch nicht bezahlt: CHF %s.", billing.CHFGrouped(open))
+		openText = " " + t.F("mail.report.open", billing.CHFGrouped(open))
+	}
+	salutation := a.Cfg.Report.Salutation
+	if salutation == "" {
+		salutation = t.S("mail.salutation")
 	}
 	msg := mail.Message{
 		To:      []string{a.Cfg.Report.To},
-		Subject: fmt.Sprintf("Jahresbericht Ladestationen %d", year),
-		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).%s\n\nFreundliche Grüsse\n%s\n",
-			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), openText, a.Cfg.Billing.Signature),
-		Attachments: []mail.Attachment{{Name: fmt.Sprintf("Jahresbericht-%d.pdf", year), Data: pdf}},
+		Subject: t.F("mail.report.subject", year),
+		Body: fmt.Sprintf("%s\n\n%s%s\n\n%s\n%s\n", salutation,
+			t.F("mail.report.body", year, len(users), billing.KWh(total, 1)), openText, t.S("mail.regards"), a.Cfg.Billing.Signature),
+		Attachments: []mail.Attachment{{Name: t.F("report.file", year), Data: pdf}},
 	}
 	if err := a.Mail.Send(ctx, msg); err != nil {
 		return fmt.Errorf("send annual report: %w", err)
@@ -343,6 +358,23 @@ func (a *App) ImportPayments(ctx context.Context, r io.Reader) (camt.Result, int
 	res, err := camt.Parse(r)
 	if err != nil {
 		return camt.Result{}, 0, err
+	}
+	// Payments booked on another account of the same file are not ours;
+	// with an account to check, a file that names none is not trusted.
+	if account := a.Cfg.PaymentAccount(); account != "" {
+		mine := res.Payments[:0]
+		for _, p := range res.Payments {
+			if p.Account != account {
+				where := "an account the file does not name as IBAN"
+				if p.Account != "" {
+					where = qrbill.FormatIBAN(p.Account)
+				}
+				res.Skipped = append(res.Skipped, fmt.Sprintf("payment %s: booked on another account (%s)", p.ID, where))
+				continue
+			}
+			mine = append(mine, p)
+		}
+		res.Payments = mine
 	}
 	added, err := a.Store.AddPayments(ctx, res.Payments)
 	if err != nil {

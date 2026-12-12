@@ -26,6 +26,7 @@ type fakeAPI struct {
 	calls    [][2]time.Time
 	insts    []string // installation of each call
 	err      error
+	failInst string // installation whose calls fail
 }
 
 func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time.Time) ([]zaptec.Session, error) {
@@ -33,6 +34,9 @@ func (f *fakeAPI) ArchivedSessions(_ context.Context, inst string, from, to time
 	f.insts = append(f.insts, inst)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if inst == f.failInst {
+		return nil, errors.New("installation down")
 	}
 	var out []zaptec.Session
 	for _, s := range f.sessions {
@@ -386,7 +390,7 @@ func TestReportUsesInvoicedAmounts(t *testing.T) {
 	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
 	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
 	// Anna was billed 15 kWh / CHF 4.90 in November; the tariff changed since.
-	a.Cfg.Billing.Tariff = billing.Flat(rat("1"), rat("8.1"))
+	a.Cfg.Billing.Tariff = billing.Tariff{Prices: []billing.Price{{PerKWh: rat("1")}}, VATPercent: rat("8.1")}
 	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("14"), Gross: 490}}
 	if err := a.Report(context.Background(), 2026); err != nil {
 		t.Fatal(err)
@@ -521,5 +525,59 @@ func TestCollectSeveralInstallations(t *testing.T) {
 	}
 	if err := a.Check(context.Background()); err != nil || len(api.insts) == 0 {
 		t.Errorf("check: %v", err)
+	}
+}
+
+func TestInvoiceInUserLanguage(t *testing.T) {
+	a, _, _, m := newApp(t, map[string]string{"USER_LANGUAGES": "beat@example.com=fr"})
+	_ = a.Invoice(context.Background(), november)
+	for _, msg := range m.sent {
+		switch msg.To[0] {
+		case "beat@example.com":
+			if msg.Subject != "Facture borne de recharge novembre 2026" || !strings.HasPrefix(msg.Body, "Bonjour Beat Beispiel") ||
+				!strings.HasPrefix(msg.Attachments[0].Name, "Facture-2026-11-") {
+				t.Errorf("French mail %q / %q / %q", msg.Subject, msg.Body, msg.Attachments[0].Name)
+			}
+		case "anna@example.com":
+			if msg.Subject != "Rechnung Ladestation November 2026" || !strings.HasPrefix(msg.Body, "Guten Tag Anna Muster") {
+				t.Errorf("German mail %q / %q", msg.Subject, msg.Body)
+			}
+		}
+	}
+}
+
+func TestImportPaymentsChecksAccount(t *testing.T) {
+	data, err := os.ReadFile("../camt/testdata/camt054.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(string(data), "<Ntfctn>", "<Ntfctn><Acct><Id><IBAN>CH56 0483 5012 3456 7800 9</IBAN></Id></Acct>", 1)
+	// A file that names no IBAN is not trusted once an account is checked.
+	a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": "CH5604835012345678009"})
+	if res, _, err := a.ImportPayments(context.Background(), strings.NewReader(string(data))); err != nil || len(res.Payments) != 0 {
+		t.Errorf("file without account: %d payments, %v", len(res.Payments), err)
+	}
+	for account, want := range map[string]int{"CH5604835012345678009": 2, "CH93 0076 2011 6238 5295 7": 0} {
+		a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": account})
+		res, _, err := a.ImportPayments(context.Background(), strings.NewReader(doc))
+		if err != nil || len(res.Payments) != want {
+			t.Errorf("%s: %d payments, %v", account, len(res.Payments), err)
+		}
+		if want == 0 && !strings.Contains(strings.Join(res.Skipped, "\n"), "booked on another account (CH56 0483 5012 3456 7800 9)") {
+			t.Errorf("skipped %q", res.Skipped)
+		}
+	}
+}
+
+func TestCollectContinuesAfterFailedInstallation(t *testing.T) {
+	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
+	api.failInst = "inst-a"
+	api.sessions = []zaptec.Session{{ID: "b1", UserID: "anna", InstallationID: "inst-b", EndedAt: zurich(2026, 11, 3, 8), EnergyKWh: rat("2")}}
+	err := a.Collect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "installation inst-a") || strings.Contains(err.Error(), "inst-b") {
+		t.Errorf("err = %v", err)
+	}
+	if len(st.sessions) != 1 {
+		t.Errorf("inst-b not collected: %d sessions", len(st.sessions))
 	}
 }

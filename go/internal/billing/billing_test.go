@@ -14,7 +14,7 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = Flat(rat("0.3277"), rat("8.1"))
+var tariff = Tariff{Prices: []Price{{PerKWh: rat("0.3277")}}, VATPercent: rat("8.1")}
 
 // cost bills energy as one session.
 func cost(t *testing.T, energy string) Amount {

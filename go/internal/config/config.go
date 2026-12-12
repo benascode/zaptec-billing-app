@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
@@ -66,9 +67,12 @@ type Config struct {
 		Creditor        qrbill.Address
 		IBAN            string
 		ReferencePrefix string         // digits put in front of every payment reference
+		AccountIBAN     string         // account the bank books payments on, if not IBAN
 		Debtor          qrbill.Address // street, building, post code, town of the property; name per user
 		Place           string
 		Signature       string
+		Language        i18n.T            // invoices, report and their mails
+		UserLanguages   map[string]i18n.T // by lower-case e-mail address
 	}
 
 	Report struct {
@@ -144,6 +148,13 @@ func LoadFrom(get Getenv) (*Config, error) {
 	}
 	c.Billing.IBAN = r.str("CREDITOR_IBAN", "")
 	c.Billing.ReferencePrefix = r.str("PAYMENT_REFERENCE_PREFIX", "")
+	if v := r.str("PAYMENT_ACCOUNT_IBAN", ""); v != "" {
+		v = strings.ToUpper(strings.ReplaceAll(v, " ", ""))
+		if qrbill.ValidateIBAN(v) != nil { // the error would show the account
+			r.fail("PAYMENT_ACCOUNT_IBAN", errors.New("want a valid CH or LI IBAN"))
+		}
+		c.Billing.AccountIBAN = v
+	}
 	if r.str("PAYMENT_REFERENCE", "") != "" {
 		r.fail("PAYMENT_REFERENCE", errors.New("no longer used: every invoice gets its own reference (optional PAYMENT_REFERENCE_PREFIX)"))
 	}
@@ -156,9 +167,11 @@ func LoadFrom(get Getenv) (*Config, error) {
 	}
 	c.Billing.Place = r.str("INVOICE_PLACE", "")
 	c.Billing.Signature = r.str("MAIL_SIGNATURE", "")
+	c.Billing.Language = r.language("INVOICE_LANGUAGE")
+	c.Billing.UserLanguages = r.userLanguages("USER_LANGUAGES")
 
 	c.Report.To = r.str("REPORT_TO", "")
-	c.Report.Salutation = r.str("REPORT_SALUTATION", "Guten Tag")
+	c.Report.Salutation = r.str("REPORT_SALUTATION", "") // empty: the language's greeting
 	c.Report.Title = r.str("REPORT_TITLE", "")
 
 	c.Schedule.CollectEvery = r.duration("COLLECT_INTERVAL", time.Hour)
@@ -413,18 +426,52 @@ func (r *reader) list(oneKey, listKey string) []string {
 	if one != "" {
 		return []string{one}
 	}
-	out := strings.FieldsFunc(many, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+	out := splitList(many)
 	for i, v := range out {
 		if slices.Contains(out[:i], v) {
-			r.fail(listKey, fmt.Errorf("%s appears twice", v))
+			r.fail(listKey, fmt.Errorf("entry %d appears twice", i+1)) // values may be secret
 			return nil
 		}
 	}
 	return out
 }
 
-// maxPricesPerMonth is how many price lines fit on one invoice.
-const maxPricesPerMonth = 3
+func (r *reader) language(key string) i18n.T {
+	t, err := i18n.For(r.str(key, i18n.Default))
+	if err != nil {
+		r.fail(key, err)
+	}
+	return t
+}
+
+// userLanguages reads "address=language" entries separated by commas or
+// spaces.
+func (r *reader) userLanguages(key string) map[string]i18n.T {
+	out := map[string]i18n.T{}
+	// Errors name the entry by number: addresses must not reach CI logs.
+	for i, e := range splitList(r.str(key, "")) {
+		addr, lang, ok := strings.Cut(e, "=")
+		if !ok || !strings.Contains(addr, "@") {
+			r.fail(key, fmt.Errorf("entry %d: want address=language", i+1))
+			return nil
+		}
+		t, err := i18n.For(strings.ToLower(lang))
+		if err != nil {
+			r.fail(key, fmt.Errorf("entry %d: want a language of %v", i+1, i18n.Languages))
+			return nil
+		}
+		out[strings.ToLower(addr)] = t
+	}
+	return out
+}
+
+// LanguageFor returns the language of a user's invoice.
+func (c *Config) LanguageFor(email string) i18n.T {
+	if t, ok := c.Billing.UserLanguages[strings.ToLower(strings.TrimSpace(email))]; ok {
+		return t
+	}
+	return c.Billing.Language
+}
 
 // prices reads either one flat price (flatKey) or a schedule (scheduleKey)
 // of "YYYY-MM-DD=price" entries, separated by commas or spaces; a price
@@ -449,7 +496,7 @@ func (r *reader) prices(flatKey, scheduleKey string, loc *time.Location) []billi
 	}
 	var out []billing.Price
 	perMonth := map[string]int{}
-	for _, e := range strings.FieldsFunc(schedule, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+	for _, e := range splitList(schedule) {
 		day, price, ok := strings.Cut(e, "=")
 		from, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(day), loc)
 		if !ok || err != nil {
@@ -473,12 +520,17 @@ func (r *reader) prices(flatKey, scheduleKey string, loc *time.Location) []billi
 		if perMonth[m] == 0 && p.From.Day() > 1 && i > 0 {
 			perMonth[m]++ // the previous price still applies at the start of the month
 		}
-		if perMonth[m]++; perMonth[m] > maxPricesPerMonth {
-			r.fail(scheduleKey, fmt.Errorf("more than %d prices in %s do not fit on one invoice", maxPricesPerMonth, m))
+		if perMonth[m]++; perMonth[m] > billing.MaxLines {
+			r.fail(scheduleKey, fmt.Errorf("more than %d prices in %s do not fit on one invoice", billing.MaxLines, m))
 			return nil
 		}
 	}
 	return out
+}
+
+// splitList splits a setting at commas, spaces and tabs.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
 }
 
 func (r *reader) clock(key string, def Clock) Clock {
@@ -492,4 +544,18 @@ func (r *reader) clock(key string, def Clock) Clock {
 		return def
 	}
 	return Clock{t.Hour(), t.Minute()}
+}
+
+// PaymentAccount returns the IBAN incoming payments must be booked on:
+// PAYMENT_ACCOUNT_IBAN, else CREDITOR_IBAN unless it is a QR-IBAN (the
+// bank books QR-IBAN payments on another IBAN). Empty means not checked.
+func (c *Config) PaymentAccount() string {
+	if c.Billing.AccountIBAN != "" {
+		return c.Billing.AccountIBAN
+	}
+	iban := strings.ToUpper(strings.ReplaceAll(c.Billing.IBAN, " ", ""))
+	if iban == "" || qrbill.IsQRIBAN(iban) {
+		return ""
+	}
+	return iban
 }
