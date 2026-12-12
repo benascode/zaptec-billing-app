@@ -14,7 +14,20 @@ func rat(s string) *big.Rat {
 	return r
 }
 
-var tariff = Tariff{PricePerKWh: rat("0.3277"), VATPercent: rat("8.1")}
+var tariff = Flat(rat("0.3277"), rat("8.1"))
+
+// cost bills energy as one session.
+func cost(t *testing.T, energy string) Amount {
+	t.Helper()
+	b, err := tariff.Bill([]Session{{ID: "s", EndedAt: time.Now(), EnergyKWh: rat(energy)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Lines) != 1 || b.Lines[0].Net != b.Net {
+		t.Errorf("lines %+v, net %d", b.Lines, b.Net)
+	}
+	return b.Amount
+}
 
 func TestCost(t *testing.T) {
 	tests := []struct {
@@ -31,7 +44,7 @@ func TestCost(t *testing.T) {
 		{"0.08", 5, 5, 0},            // 0.0262 -> 0.05
 	}
 	for _, tc := range tests {
-		got := tariff.Cost(rat(tc.energy))
+		got := cost(t, tc.energy)
 		want := Amount{Gross: tc.gross, Net: tc.net, VAT: tc.vat}
 		if got != want {
 			t.Errorf("Cost(%s) = %+v, want %+v", tc.energy, got, want)
@@ -95,11 +108,14 @@ func TestSumByUserUsesLatestNameAndSkipsAnonymous(t *testing.T) {
 
 func TestYearlyPricesEachMonth(t *testing.T) {
 	loc := time.UTC
-	got := Yearly([]Session{
+	got, err := Yearly([]Session{
 		{ID: "1", UserID: "u", UserName: "U", EndedAt: time.Date(2026, 1, 5, 0, 0, 0, 0, loc), EnergyKWh: rat("10")},
 		{ID: "2", UserID: "u", UserName: "U", EndedAt: time.Date(2026, 1, 9, 0, 0, 0, 0, loc), EnergyKWh: rat("0.069")},
 		{ID: "3", UserID: "u", UserName: "U", EndedAt: time.Date(2026, 3, 1, 0, 0, 0, 0, loc), EnergyKWh: rat("9.9")},
 	}, nil, tariff, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 1 || len(got[0].Months) != 2 {
 		t.Fatalf("unexpected %+v", got)
 	}
@@ -117,10 +133,13 @@ func TestYearlyPricesEachMonth(t *testing.T) {
 
 func TestYearlyUsesRecordedInvoices(t *testing.T) {
 	jan := Month{2026, time.January}
-	got := Yearly([]Session{
+	got, err := Yearly([]Session{
 		{ID: "1", UserID: "u", UserName: "U", EndedAt: time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), EnergyKWh: rat("12")},
 		{ID: "2", UserID: "u", UserName: "U", EndedAt: time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC), EnergyKWh: rat("10")},
 	}, []Recorded{{UserID: "u", Period: jan, EnergyKWh: rat("11"), Gross: 400}}, tariff, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := got[0].Months
 	if m[0].EnergyKWh.Cmp(rat("11")) != 0 || m[0].Cost.Gross != 400 || m[1].Cost.Gross != 330 || got[0].TotalGross != 730 {
 		t.Errorf("unexpected %+v", got[0])
@@ -131,6 +150,78 @@ func TestDecimal(t *testing.T) {
 	for in, want := range map[string]string{"1.2344999999": "1.2344999999", "15": "15", "0.5": "0.5", "1/3": "0.333333333333"} {
 		if got := Decimal(rat(in)); got != want {
 			t.Errorf("Decimal(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestBillSchedule(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Zurich")
+	day := func(m time.Month, d int) time.Time { return time.Date(2027, m, d, 0, 0, 0, 0, loc) }
+	tr := Tariff{VATPercent: rat("8.1"), Prices: []Price{
+		{From: day(1, 1), PerKWh: rat("0.2574")},
+		{From: day(4, 1), PerKWh: rat("0.2120")},
+		{From: day(4, 15), PerKWh: rat("0.3000")},
+	}}
+	// March at the old price, April split at the 15th; 00:00 belongs to
+	// the new price.
+	b, err := tr.Bill([]Session{
+		{ID: "a", EndedAt: day(4, 1).Add(-time.Second), EnergyKWh: rat("10")},
+		{ID: "b", EndedAt: day(4, 1), EnergyKWh: rat("10")},
+		{ID: "c", EndedAt: day(4, 20), EnergyKWh: rat("5.5")},
+		{ID: "d", EndedAt: day(4, 15), EnergyKWh: rat("4.5")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2.574 + 2.12 + 3.00 = 7.694 -> 7.70
+	if len(b.Lines) != 3 || b.Gross != 770 || b.EnergyKWh.Cmp(rat("30")) != 0 {
+		t.Fatalf("bill %+v", b)
+	}
+	var net int64
+	for _, l := range b.Lines {
+		net += l.Net
+	}
+	if net != b.Net {
+		t.Errorf("lines add up to %d, net is %d", net, b.Net)
+	}
+	if !b.Lines[1].Until.Equal(day(4, 15)) || !b.Lines[2].Until.IsZero() {
+		t.Errorf("until %v %v", b.Lines[1].Until, b.Lines[2].Until)
+	}
+	if b.Lines[2].EnergyKWh.Cmp(rat("10")) != 0 {
+		t.Errorf("energy at 0.30 = %s", b.Lines[2].EnergyKWh.FloatString(1))
+	}
+	if _, err := tr.Bill([]Session{{ID: "x", EndedAt: day(1, 1).Add(-time.Second), EnergyKWh: rat("1")}}); err == nil {
+		t.Error("session before the first price: no error")
+	}
+}
+
+func TestShare(t *testing.T) {
+	tests := []struct {
+		amount  int64
+		weights []string
+		want    []int64
+	}{
+		{0, []string{"0.012", "0.012"}, []int64{0, 0}},
+		{5, []string{"1", "1"}, []int64{3, 2}},
+		{100, []string{"1", "2", "1"}, []int64{25, 50, 25}},
+		{10, []string{"1", "1", "1"}, []int64{4, 3, 3}},
+	}
+	for _, tc := range tests {
+		ws := make([]*big.Rat, len(tc.weights))
+		total := new(big.Rat)
+		for i, w := range tc.weights {
+			ws[i] = rat(w)
+			total.Add(total, ws[i])
+		}
+		got, err := share(tc.amount, ws, total)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("share(%d, %v) = %v, want %v", tc.amount, tc.weights, got, tc.want)
+				break
+			}
 		}
 	}
 }

@@ -167,8 +167,13 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 	sent := 0
 	for _, u := range billing.SumByUser(sessions) {
 		l := a.log().With("period", period.String(), "user", u.UserID)
-		amount := b.Tariff.Cost(u.EnergyKWh)
-		if amount.Gross == 0 {
+		bill, err := b.Tariff.Bill(u.Sessions)
+		if err != nil {
+			l.Error("invoice not priced", "error", err)
+			failed = append(failed, u.UserID)
+			continue
+		}
+		if bill.Gross == 0 {
 			l.Info("nothing to bill")
 			continue
 		}
@@ -189,8 +194,8 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 		debtor.Name = displayName(u)
 		pdf, err := document.RenderInvoice(document.Invoice{
 			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: b.Reference,
-			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period,
-			EnergyKWh: u.EnergyKWh, Tariff: b.Tariff, TariffName: b.TariffName, Amount: amount,
+			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period, Location: loc,
+			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName,
 		})
 		if err != nil {
 			l.Error("invoice not rendered", "error", err)
@@ -202,7 +207,7 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			To:      []string{u.UserEmail},
 			Subject: "Rechnung Ladestation " + month,
 			Body: fmt.Sprintf("Guten Tag %s\n\nIm Anhang finden Sie die Rechnung für den Strom, den Sie im %s an der Ladestation bezogen haben (%s kWh, CHF %s).\n\nFreundliche Grüsse\n%s\n",
-				debtor.Name, month, billing.KWh(u.EnergyKWh, 2), billing.CHFGrouped(amount.Gross), b.Signature),
+				debtor.Name, month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross), b.Signature),
 			Attachments: []mail.Attachment{{Name: fmt.Sprintf("Rechnung-%s-%s.pdf", period, fileName(u)), Data: pdf}},
 		}
 		if err := a.Mail.Send(ctx, msg); err != nil {
@@ -211,12 +216,12 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			continue
 		}
 		if !a.Cfg.DryRun {
-			if err := a.Store.MarkInvoiceSent(ctx, u, period, amount.Gross); err != nil {
+			if err := a.Store.MarkInvoiceSent(ctx, u, period, bill.Gross); err != nil {
 				return fmt.Errorf("invoice for %s sent but not recorded (it may be sent again): %w", u.UserID, err)
 			}
 		}
 		sent++
-		l.Info(a.done("invoice"), "energy_kwh", billing.KWh(u.EnergyKWh, 3), "chf", billing.CHF(amount.Gross))
+		l.Info(a.done("invoice"), "energy_kwh", billing.KWh(bill.EnergyKWh, 3), "chf", billing.CHF(bill.Gross))
 	}
 	a.log().Info("invoicing finished", "period", period.String(), "done", sent, "dry_run", a.Cfg.DryRun, "failed", len(failed))
 	if len(failed) > 0 {
@@ -258,7 +263,10 @@ func (a *App) Report(ctx context.Context, year int) error {
 	if err != nil {
 		return fmt.Errorf("read invoice records: %w", err)
 	}
-	users := billing.Yearly(sessions, recorded, a.Cfg.Billing.Tariff, loc)
+	users, err := billing.Yearly(sessions, recorded, a.Cfg.Billing.Tariff, loc)
+	if err != nil {
+		return fmt.Errorf("price the annual report: %w", err)
+	}
 	pdf, err := document.RenderReport(document.Report{
 		LogoFile: a.Cfg.LogoFile, Title: a.Cfg.Report.Title, Year: year, Date: a.now().In(loc), Users: users,
 	})

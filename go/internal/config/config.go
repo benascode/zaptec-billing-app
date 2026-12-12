@@ -129,7 +129,7 @@ func LoadFrom(get Getenv) (*Config, error) {
 	c.SMTP.From = r.str("MAIL_FROM", "")
 	c.SMTP.FromName = r.str("MAIL_FROM_NAME", "")
 
-	c.Billing.Tariff.PricePerKWh = r.decimal("TARIFF_CHF_PER_KWH")
+	c.Billing.Tariff.Prices = r.prices("TARIFF_CHF_PER_KWH", "TARIFF_SCHEDULE", loc)
 	c.Billing.Tariff.VATPercent = r.decimal("VAT_PERCENT")
 	c.Billing.TariffName = r.str("TARIFF_NAME", "")
 	c.Billing.Creditor = qrbill.Address{
@@ -213,17 +213,14 @@ func (c *Config) NeedMail() error {
 // NeedTariff checks the price settings.
 func (c *Config) NeedTariff() error {
 	var missing []string
-	if c.Billing.Tariff.PricePerKWh == nil {
-		missing = append(missing, "TARIFF_CHF_PER_KWH")
+	if len(c.Billing.Tariff.Prices) == 0 {
+		missing = append(missing, "TARIFF_CHF_PER_KWH or TARIFF_SCHEDULE")
 	}
 	if c.Billing.Tariff.VATPercent == nil {
 		missing = append(missing, "VAT_PERCENT")
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing settings: %s", strings.Join(missing, ", "))
-	}
-	if c.Billing.Tariff.PricePerKWh.Sign() <= 0 {
-		return errors.New("TARIFF_CHF_PER_KWH: must be positive")
 	}
 	if c.Billing.Tariff.VATPercent.Sign() < 0 || c.Billing.Tariff.VATPercent.Cmp(big.NewRat(100, 1)) >= 0 {
 		return errors.New("VAT_PERCENT: must be between 0 and 100")
@@ -385,6 +382,64 @@ func (r *reader) decimal(key string) *big.Rat {
 		r.fail(key, err)
 	}
 	return d
+}
+
+// maxPricesPerMonth is how many price lines fit on one invoice.
+const maxPricesPerMonth = 3
+
+// prices reads either one flat price (flatKey) or a schedule (scheduleKey)
+// of "YYYY-MM-DD=price" entries, separated by commas or spaces; a price
+// applies from 00:00 (loc) of its day until the next one.
+func (r *reader) prices(flatKey, scheduleKey string, loc *time.Location) []billing.Price {
+	flat, schedule := r.str(flatKey, ""), r.str(scheduleKey, "")
+	switch {
+	case flat != "" && schedule != "":
+		r.fail(scheduleKey, fmt.Errorf("set either %s or %s, not both", flatKey, scheduleKey))
+		return nil
+	case flat != "":
+		p := r.decimal(flatKey)
+		if p != nil && p.Sign() <= 0 {
+			r.fail(flatKey, errors.New("must be positive"))
+		}
+		if p == nil {
+			return nil
+		}
+		return []billing.Price{{PerKWh: p}}
+	case schedule == "":
+		return nil
+	}
+	var out []billing.Price
+	perMonth := map[string]int{}
+	for _, e := range strings.FieldsFunc(schedule, func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+		day, price, ok := strings.Cut(e, "=")
+		from, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(day), loc)
+		if !ok || err != nil {
+			r.fail(scheduleKey, fmt.Errorf("%q: want YYYY-MM-DD=price", e))
+			return nil
+		}
+		p, err := billing.ParseDecimal(strings.TrimSpace(price))
+		if err != nil || p.Sign() <= 0 {
+			r.fail(scheduleKey, fmt.Errorf("%q: the price must be a positive number", e))
+			return nil
+		}
+		out = append(out, billing.Price{From: from, PerKWh: p})
+	}
+	slices.SortFunc(out, func(a, b billing.Price) int { return a.From.Compare(b.From) })
+	for i, p := range out {
+		if i > 0 && p.From.Equal(out[i-1].From) {
+			r.fail(scheduleKey, fmt.Errorf("%s appears twice", p.From.Format("2006-01-02")))
+			return nil
+		}
+		m := p.From.Format("2006-01")
+		if perMonth[m] == 0 && p.From.Day() > 1 && i > 0 {
+			perMonth[m]++ // the previous price still applies at the start of the month
+		}
+		if perMonth[m]++; perMonth[m] > maxPricesPerMonth {
+			r.fail(scheduleKey, fmt.Errorf("more than %d prices in %s do not fit on one invoice", maxPricesPerMonth, m))
+			return nil
+		}
+	}
+	return out
 }
 
 func (r *reader) clock(key string, def Clock) Clock {

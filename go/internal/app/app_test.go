@@ -355,7 +355,7 @@ func TestReportUsesInvoicedAmounts(t *testing.T) {
 	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
 	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
 	// Anna was billed 15 kWh / CHF 4.90 in November; the tariff changed since.
-	a.Cfg.Billing.Tariff.PricePerKWh = rat("1")
+	a.Cfg.Billing.Tariff = billing.Flat(rat("1"), rat("8.1"))
 	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("14"), Gross: 490}}
 	if err := a.Report(context.Background(), 2026); err != nil {
 		t.Fatal(err)
@@ -374,5 +374,35 @@ func TestCollectReachesBackForOldPeriods(t *testing.T) {
 	_ = a.Invoice(context.Background(), old)
 	if first := api.calls[0][0]; !first.Equal(old.Start(a.Cfg.Location)) {
 		t.Errorf("collect started %v, want %v", first, old.Start(a.Cfg.Location))
+	}
+}
+
+func TestInvoiceUsesTariffSchedule(t *testing.T) {
+	// The price changes on 15 November: Anna's sessions of the 3rd and
+	// 30th fall into different prices, Beat's session of the 15th into the
+	// new one. A session before the first price is not billed.
+	a, _, st, m := newApp(t, map[string]string{
+		"TARIFF_CHF_PER_KWH": "",
+		"TARIFF_SCHEDULE":    "2026-11-02=0.20,2026-11-15=0.40",
+	})
+	if err := a.Invoice(context.Background(), november); err == nil {
+		t.Fatal("carla has no e-mail: want an error")
+	}
+	if len(m.sent) != 2 {
+		t.Fatalf("%d mails", len(m.sent))
+	}
+	// Anna 10 * 0.20 + 5 * 0.40 = 4.00; Beat 9.9 * 0.40 = 3.96 -> 3.95.
+	for i, want := range []string{"15.00 kWh, CHF 4.00", "9.90 kWh, CHF 3.95"} {
+		if !strings.Contains(m.sent[i].Body, want) {
+			t.Errorf("mail %d: body %q, want %q", i, m.sent[i].Body, want)
+		}
+	}
+	if !st.invoices["anna2026-11"] {
+		t.Errorf("recorded %v", st.invoices)
+	}
+
+	b, _, _, _ := newApp(t, map[string]string{"TARIFF_CHF_PER_KWH": "", "TARIFF_SCHEDULE": "2026-11-10=0.20"})
+	if err := b.Invoice(context.Background(), november); err == nil || !strings.Contains(err.Error(), "anna") {
+		t.Errorf("session before the first price: %v", err)
 	}
 }
