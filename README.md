@@ -391,8 +391,10 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
   session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
   reference). Invoices sent before keep no reference and are not tracked
-  by `payments`. Going back to 1.0.x needs `PAYMENT_REFERENCE` again (and
-  in the names list of the deploy workflow).
+  by `payments`. Going back to 1.0.x needs its settings again: a QR-IBAN,
+  `PAYMENT_REFERENCE`, `ZAPTEC_INSTALLATION_ID` and `TARIFF_CHF_PER_KWH`,
+  each as secret and in the `env` and names list of the deploy workflow
+  (or the 1.0.x workflow).
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or

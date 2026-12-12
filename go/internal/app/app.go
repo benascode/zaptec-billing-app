@@ -359,12 +359,17 @@ func (a *App) ImportPayments(ctx context.Context, r io.Reader) (camt.Result, int
 	if err != nil {
 		return camt.Result{}, 0, err
 	}
-	// Payments booked on another account of the same file are not ours.
+	// Payments booked on another account of the same file are not ours;
+	// with an account to check, a file that names none is not trusted.
 	if account := a.Cfg.PaymentAccount(); account != "" {
 		mine := res.Payments[:0]
 		for _, p := range res.Payments {
-			if p.Account != "" && p.Account != account {
-				res.Skipped = append(res.Skipped, fmt.Sprintf("payment %s: booked on another account (%s)", p.ID, qrbill.FormatIBAN(p.Account)))
+			if p.Account != account {
+				where := "an account the file does not name as IBAN"
+				if p.Account != "" {
+					where = qrbill.FormatIBAN(p.Account)
+				}
+				res.Skipped = append(res.Skipped, fmt.Sprintf("payment %s: booked on another account (%s)", p.ID, where))
 				continue
 			}
 			mine = append(mine, p)

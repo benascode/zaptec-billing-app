@@ -272,12 +272,12 @@ func TestPaymentAccount(t *testing.T) {
 		}
 	}
 	m := valid()
-	m["PAYMENT_ACCOUNT_IBAN"] = "CH00 1234"
-	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "PAYMENT_ACCOUNT_IBAN") {
+	m["PAYMENT_ACCOUNT_IBAN"] = "CH00 1234 5678"
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "PAYMENT_ACCOUNT_IBAN") || strings.Contains(err.Error(), "5678") {
 		t.Errorf("invalid account: %v", err)
 	}
 	m = valid()
-	m["USER_LANGUAGES"] = "secret@example.com=xx"
+	m["USER_LANGUAGES"] = "a@example.com=frsecret@example.com=it"
 	if _, err := LoadFrom(env(m)); err == nil || strings.Contains(err.Error(), "secret@example.com") {
 		t.Errorf("address in error: %v", err)
 	}

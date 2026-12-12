@@ -150,8 +150,8 @@ func LoadFrom(get Getenv) (*Config, error) {
 	c.Billing.ReferencePrefix = r.str("PAYMENT_REFERENCE_PREFIX", "")
 	if v := r.str("PAYMENT_ACCOUNT_IBAN", ""); v != "" {
 		v = strings.ToUpper(strings.ReplaceAll(v, " ", ""))
-		if err := qrbill.ValidateIBAN(v); err != nil {
-			r.fail("PAYMENT_ACCOUNT_IBAN", err)
+		if qrbill.ValidateIBAN(v) != nil { // the error would show the account
+			r.fail("PAYMENT_ACCOUNT_IBAN", errors.New("want a valid CH or LI IBAN"))
 		}
 		c.Billing.AccountIBAN = v
 	}
@@ -457,7 +457,7 @@ func (r *reader) userLanguages(key string) map[string]i18n.T {
 		}
 		t, err := i18n.For(strings.ToLower(lang))
 		if err != nil {
-			r.fail(key, fmt.Errorf("entry %d: %w", i+1, err))
+			r.fail(key, fmt.Errorf("entry %d: want a language of %v", i+1, i18n.Languages))
 			return nil
 		}
 		out[strings.ToLower(addr)] = t

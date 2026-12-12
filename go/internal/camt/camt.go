@@ -61,6 +61,8 @@ type tx struct {
 	TxAmt       *amount  `xml:"AmtDtls>TxAmt>Amt"`
 	CdtDbtInd   string   `xml:"CdtDbtInd"`
 	Refs        []string `xml:"RmtInf>Strd>CdtrRefInf>Ref"`
+	RefTypes    []string `xml:"RmtInf>Strd>CdtrRefInf>Tp>CdOrPrtry>Prtry"`
+	RefCodes    []string `xml:"RmtInf>Strd>CdtrRefInf>Tp>CdOrPrtry>Cd"`
 	Debtor      string   `xml:"RltdPties>Dbtr>Nm"`
 	DebtorPty   string   `xml:"RltdPties>Dbtr>Pty>Nm"`
 }
@@ -123,16 +125,9 @@ func (res *Result) add(i int, account string, e entry) {
 	if ref := clean(e.AcctSvcrRef, 35); ref != "" {
 		name += " (" + ref + ")"
 	}
-	switch {
-	case e.CdtDbtInd == "DBIT" && e.RvslInd:
-		// The bank took back an incoming payment that may be imported.
-		res.skip("%s: reversal of an incoming payment, check the invoice by hand", name)
-		return
-	case e.CdtDbtInd != "CRDT":
+	reversedCredit := e.CdtDbtInd == "DBIT" && e.RvslInd
+	if e.CdtDbtInd != "CRDT" && !reversedCredit {
 		return // outgoing payments are of no interest
-	case e.RvslInd:
-		res.skip("%s: reversal", name)
-		return
 	}
 	if st := clean(e.Sts.Cd+e.Sts.Prtry+e.Sts.Text, 8); st != "BOOK" {
 		res.skip("%s: status %q, not booked", name, st)
@@ -140,6 +135,15 @@ func (res *Result) add(i int, account string, e entry) {
 	}
 	if e.Amt.Ccy != "CHF" {
 		res.skip("%s: booked in %s", name, clean(e.Amt.Ccy, 3))
+		return
+	}
+	switch {
+	case reversedCredit:
+		// The bank took back an incoming payment that may be imported.
+		res.skip("%s: reversal of an incoming payment on %s, check the invoice by hand", name, accountName(account))
+		return
+	case e.RvslInd:
+		res.skip("%s: reversal", name)
 		return
 	}
 	booked, err := parseDate(e.BookgDt)
@@ -192,7 +196,11 @@ func (res *Result) add(i int, account string, e entry) {
 			res.skip("%s: CHF %s without a reference", tname, billingAmount(rappen))
 			continue
 		}
-		if qrbill.ValidateQRReference(ref) != nil && qrbill.ValidateCreditorReference(ref) != nil {
+		if typ := clean(strings.Join(append(t.RefCodes, t.RefTypes...), ""), 35); typ != "" && typ != "QRR" && typ != "SCOR" {
+			res.skip("%s: CHF %s with a reference of type %q", tname, billingAmount(rappen), typ)
+			continue
+		}
+		if len(ref) > 27 || qrbill.ValidateQRReference(ref) != nil && qrbill.ValidateCreditorReference(ref) != nil {
 			res.skip("%s: CHF %s, reference is not a valid QR or creditor reference", tname, billingAmount(rappen))
 			continue
 		}
@@ -230,6 +238,14 @@ func clean(s string, n int) string {
 		s = string(r[:n])
 	}
 	return s
+}
+
+// accountName names the account of an entry for a message.
+func accountName(iban string) string {
+	if iban == "" {
+		return "an account the file does not name"
+	}
+	return qrbill.FormatIBAN(iban)
 }
 
 // billingAmount formats Rappen as "12.30".

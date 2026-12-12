@@ -552,6 +552,11 @@ func TestImportPaymentsChecksAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := strings.Replace(string(data), "<Ntfctn>", "<Ntfctn><Acct><Id><IBAN>CH56 0483 5012 3456 7800 9</IBAN></Id></Acct>", 1)
+	// A file that names no IBAN is not trusted once an account is checked.
+	a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": "CH5604835012345678009"})
+	if res, _, err := a.ImportPayments(context.Background(), strings.NewReader(string(data))); err != nil || len(res.Payments) != 0 {
+		t.Errorf("file without account: %d payments, %v", len(res.Payments), err)
+	}
 	for account, want := range map[string]int{"CH5604835012345678009": 2, "CH93 0076 2011 6238 5295 7": 0} {
 		a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": account})
 		res, _, err := a.ImportPayments(context.Background(), strings.NewReader(doc))

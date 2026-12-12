@@ -118,6 +118,8 @@ func TestReviewCases(t *testing.T) {
 		strings.Replace(entry(`<CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>`), `Ccy="CHF"`, `Ccy="EUR"`, 1) +
 		strings.Replace(entry(`<CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>`), `</CdtrRefInf>`, `</CdtrRefInf><CdtrRefInf><Ref>RF18539007547034</Ref></CdtrRefInf>`, 1) +
 		strings.Replace(entry(`<CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>`), `RF18539007547034`, `RF19539007547034`, 1) +
+		strings.Replace(entry(`<CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>`), `<CdtrRefInf>`, `<CdtrRefInf><Tp><CdOrPrtry><Prtry>ISR Reference</Prtry></CdOrPrtry></Tp>`, 1) +
+		entry(`<CdtDbtInd>DBIT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>PDNG</Cd></Sts>`) + // pending reversal: only "not booked"
 		`</Stmt></BkToCstmrStmt></Document>`
 	res, err := Parse(strings.NewReader(doc))
 	if err != nil {
@@ -126,7 +128,7 @@ func TestReviewCases(t *testing.T) {
 	if len(res.Payments) != 1 || res.Payments[0].Account != "CH5604835012345678009" {
 		t.Fatalf("payments %+v", res.Payments)
 	}
-	want := []string{"reversal of an incoming payment", `status "", not booked`, "booked in EUR", "for 2 references", "not a valid QR or creditor reference"}
+	want := []string{"reversal of an incoming payment", `status "", not booked`, "booked in EUR", "for 2 references", "not a valid QR or creditor reference", `type "ISR Reference"`, `status "PDNG"`}
 	if len(res.Skipped) != len(want) {
 		t.Fatalf("skipped %q", res.Skipped)
 	}
