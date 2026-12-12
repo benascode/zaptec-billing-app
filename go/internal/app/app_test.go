@@ -581,3 +581,33 @@ func TestCollectContinuesAfterFailedInstallation(t *testing.T) {
 		t.Errorf("inst-b not collected: %d sessions", len(st.sessions))
 	}
 }
+
+func TestSessionsWithoutUserAreReported(t *testing.T) {
+	a, api, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
+	var logs strings.Builder
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	api.sessions = []zaptec.Session{
+		{ID: "x1", EndedAt: zurich(2026, 11, 5, 8), EnergyKWh: rat("7.5")},
+		{ID: "x2", EndedAt: zurich(2026, 11, 6, 8), EnergyKWh: rat("2.5")},
+	}
+	if err := a.Invoice(context.Background(), november); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.sessions) != 2 || !strings.Contains(logs.String(), "sessions without a Zaptec user") ||
+		!strings.Contains(logs.String(), "sessions=2 kwh=10.00") {
+		t.Errorf("invoice log %q", logs.String())
+	}
+	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
+	if err := a.Report(context.Background(), 2026); err != nil {
+		t.Fatal(err)
+	}
+	if body := m.sent[len(m.sent)-1].Body; !strings.Contains(body, "Ladungen ohne Zaptec-Benutzer (nicht verrechnet): 2 mit 10.0 kWh.") {
+		t.Errorf("report body %q", body)
+	}
+	logs.Reset()
+	a.Now = func() time.Time { return zurich(2026, 12, 1, 7) }
+	api.sessions = append(api.sessions, zaptec.Session{ID: "v1", EndedAt: zurich(2026, 11, 7, 8), Invalid: true})
+	if err := a.Check(context.Background()); err != nil || !strings.Contains(logs.String(), "sessions without a Zaptec user") {
+		t.Errorf("check: %v, log %q", err, logs.String())
+	}
+}

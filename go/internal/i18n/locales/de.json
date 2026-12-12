@@ -18,6 +18,7 @@
   "mail.report.body": "Im Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).",
   "mail.report.open": "Noch nicht bezahlt: CHF %s.",
   "mail.report.subject": "Jahresbericht Ladestationen %d",
+  "mail.report.unassigned": "Ladungen ohne Zaptec-Benutzer (nicht verrechnet): %d mit %s kWh. Bitte die Authentifizierung der Ladestation prüfen.",
   "mail.salutation": "Guten Tag",
   "month.1": "Januar",
   "month.10": "Oktober",

@@ -249,3 +249,10 @@ func TestReference(t *testing.T) {
 		}
 	}
 }
+
+func TestUnassigned(t *testing.T) {
+	n, kwh := Unassigned([]Session{{UserID: "a", EnergyKWh: big.NewRat(5, 1)}, {EnergyKWh: big.NewRat(3, 2)}, {EnergyKWh: big.NewRat(1, 2)}})
+	if n != 2 || kwh.Cmp(big.NewRat(2, 1)) != 0 {
+		t.Errorf("Unassigned = %d, %v", n, kwh)
+	}
+}

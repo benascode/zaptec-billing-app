@@ -109,6 +109,7 @@ runs all three on the same schedule.
 | What | Version / note |
 | --- | --- |
 | Zaptec account | a user with the owner role on the installation(s) (Zaptec portal) |
+| Zaptec users | authentication required on the installation; every resident is a Zaptec user with an e-mail address, RFID tags assigned to the user. Sessions without a user cannot be billed: `check`, the invoice run and the annual report warn about them |
 | SMTP account | STARTTLS on 587 or TLS on 465 |
 | IBAN or QR-IBAN | of the payee; references are generated per invoice |
 | Docker host | Docker Engine or Docker Desktop with Compose v2; amd64 or arm64 |
@@ -154,7 +155,7 @@ values (the SIX sample payee).
 | --- | --- | --- | --- |
 | `ZAPTEC_USERNAME`, `ZAPTEC_PASSWORD` | yes | | Zaptec portal user |
 | `ZAPTEC_INSTALLATION_ID` | one of the two | | installation ID (UUID) |
-| `ZAPTEC_INSTALLATION_IDS` | one of the two | | several installation IDs, comma-separated; a user who charged at more than one gets one invoice with a line per installation |
+| `ZAPTEC_INSTALLATION_IDS` | one of the two | | several installation IDs, comma-separated; a user who charged at more than one gets one invoice with a line per installation and price (at most three per month) |
 | `ZAPTEC_HISTORY_MONTHS` | | `13` | how far the first collect run goes back |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | yes | | used by the postgres container and by zaptecctl |
 | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_SSLMODE` | | `localhost`, `5432`, `prefer` | set by `docker-compose/compose.yml` and the manifests |
@@ -174,7 +175,7 @@ values (the SIX sample payee).
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `TARIFF_CHF_PER_KWH` | one of the two | | price per kWh, VAT included |
-| `TARIFF_SCHEDULE` | one of the two | | prices by date: `YYYY-MM-DD=price` entries, comma-separated on one line; a price applies from 00:00 of its day until the next one; a session is priced by its end time |
+| `TARIFF_SCHEDULE` | one of the two | | prices by date: `YYYY-MM-DD=price` entries, comma-separated on one line; a price applies from 00:00 of its day until the next one; a session is priced by its end time; at most three prices per month; one invoice line per installation and price, at most three per user and month |
 | `TARIFF_NAME` | yes | | shown on the invoice, e.g. `Hochtarif` |
 | `VAT_PERCENT` | yes | | VAT contained in the price, e.g. `8.1` |
 | `CREDITOR_NAME`, `CREDITOR_STREET`, `CREDITOR_BUILDING_NUMBER`, `CREDITOR_POSTCODE`, `CREDITOR_TOWN` | yes² | | payee |
@@ -182,7 +183,7 @@ values (the SIX sample payee).
 | `CREDITOR_IBAN` | yes | | IBAN of the payee: a QR-IBAN gives QR references, a normal IBAN creditor references (RF) |
 | `PAYMENT_REFERENCE_PREFIX` | no | | digits in front of every reference (at most 12 with a QR-IBAN, 9 with an IBAN), e.g. a customer ID the bank requires |
 | `PAYMENT_ACCOUNT_IBAN` | no | `CREDITOR_IBAN` (not checked with a QR-IBAN) | account the bank books the payments on; `payments import` skips payments to other accounts in the same file. With a QR-IBAN set the IBAN of the account behind it |
-| `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property; the name is the Zaptec user's name |
+| `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property, one for all installations and users; the name is the Zaptec user's name |
 | `DEBTOR_COUNTRY` | | `CH` | |
 | `INVOICE_PLACE` | yes | | place in the date line |
 
@@ -444,15 +445,8 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 ## Limitations
 
-- Prices change by date only (no time-of-use tariffs).
-- At most three invoice lines per user and month (installation × price).
-- One property address (`DEBTOR_*`) for all installations and users.
 - Payments are matched only from bank files imported by hand (no bank
   interface such as EBICS); no payment reminders.
-- Only users with a Zaptec account are billed; sessions without a user are
-  ignored.
-- Invoice and mail texts in German, French, Italian and English only;
-  amounts and dates use the Swiss format in every language.
 
 ## Development
 

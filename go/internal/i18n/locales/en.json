@@ -18,6 +18,7 @@
   "mail.report.body": "Please find attached the annual report %d of the charging stations (%d users, %s kWh).",
   "mail.report.open": "Not paid yet: CHF %s.",
   "mail.report.subject": "Annual report charging stations %d",
+  "mail.report.unassigned": "Sessions without a Zaptec user (not billed): %d with %s kWh. Please check the authentication of the charging station.",
   "mail.salutation": "Hello",
   "month.1": "January",
   "month.10": "October",

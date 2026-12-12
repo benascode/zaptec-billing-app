@@ -18,6 +18,7 @@
   "mail.report.body": "In allegato trova il rapporto annuale %d delle stazioni di ricarica (%d utenti, %s kWh).",
   "mail.report.open": "Non ancora pagato: CHF %s.",
   "mail.report.subject": "Rapporto annuale stazioni di ricarica %d",
+  "mail.report.unassigned": "Ricariche senza utente Zaptec (non fatturate): %d con %s kWh. Verificare l'autenticazione della stazione di ricarica.",
   "mail.salutation": "Buongiorno",
   "month.1": "gennaio",
   "month.10": "ottobre",

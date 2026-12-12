@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -159,10 +160,21 @@ func (a *App) Check(ctx context.Context) error {
 		}
 	}
 	now := a.now()
+	unassigned := 0
 	for _, id := range a.Cfg.Zaptec.InstallationIDs {
-		if _, err := a.Zaptec.ArchivedSessions(ctx, id, now.Add(-24*time.Hour), now); err != nil {
+		got, err := a.Zaptec.ArchivedSessions(ctx, id, now.AddDate(0, 0, -31), now)
+		if err != nil {
 			return fmt.Errorf("installation %s: %w", id, err)
 		}
+		for _, s := range got {
+			if !s.Invalid && s.UserID == "" {
+				unassigned++
+			}
+		}
+	}
+	if unassigned > 0 {
+		// No figures: this log ends up in the deploy job output.
+		a.log().Warn("sessions without a Zaptec user in the last 31 days are not billed; check the authentication of the charging station")
 	}
 	a.log().Info("check passed: settings complete, database and Zaptec API reachable")
 	return nil
@@ -188,6 +200,7 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 	if err != nil {
 		return fmt.Errorf("read sessions: %w", err)
 	}
+	a.warnUnassigned(sessions, period.String())
 	b := a.Cfg.Billing
 	var failed []string
 	sent := 0
@@ -329,6 +342,10 @@ func (a *App) Report(ctx context.Context, year int) error {
 	if open > 0 {
 		openText = " " + t.F("mail.report.open", billing.CHFGrouped(open))
 	}
+	if n, kwh := billing.Unassigned(sessions); n > 0 {
+		a.warnUnassigned(sessions, strconv.Itoa(year))
+		openText += "\n\n" + t.F("mail.report.unassigned", n, billing.KWh(kwh, 1))
+	}
 	salutation := a.Cfg.Report.Salutation
 	if salutation == "" {
 		salutation = t.S("mail.salutation")
@@ -396,6 +413,15 @@ func (a *App) OpenItems(ctx context.Context) ([]store.InvoiceStatus, []camt.Paym
 		return nil, nil, fmt.Errorf("read unmatched payments: %w", err)
 	}
 	return unpaid, unmatched, nil
+}
+
+// warnUnassigned logs sessions without a Zaptec user: charging without
+// authentication or with a tag that belongs to no user. They are not billed.
+func (a *App) warnUnassigned(sessions []billing.Session, period string) {
+	if n, kwh := billing.Unassigned(sessions); n > 0 {
+		a.log().Warn("sessions without a Zaptec user are not billed; check the authentication of the charging station",
+			"period", period, "sessions", n, "kwh", billing.KWh(kwh, 2))
+	}
 }
 
 // done names the outcome of a send for the log.

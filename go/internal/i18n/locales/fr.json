@@ -18,6 +18,7 @@
   "mail.report.body": "Vous trouverez en annexe le rapport annuel %d des bornes de recharge (%d utilisateurs, %s kWh).",
   "mail.report.open": "Pas encore payé : CHF %s.",
   "mail.report.subject": "Rapport annuel bornes de recharge %d",
+  "mail.report.unassigned": "Recharges sans utilisateur Zaptec (non facturées) : %d avec %s kWh. Veuillez vérifier l'authentification de la borne.",
   "mail.salutation": "Bonjour",
   "month.1": "janvier",
   "month.10": "octobre",
