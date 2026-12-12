@@ -14,8 +14,8 @@ import (
 type Invoice struct {
 	LogoFile   string
 	Creditor   qrbill.Address // payee, printed top left and on the payment part
-	IBAN       string         // QR-IBAN of the creditor
-	Reference  string         // QR reference
+	IBAN       string         // IBAN or QR-IBAN of the creditor
+	Reference  string         // payment reference (see billing.Reference)
 	Debtor     qrbill.Address // the user, printed in the address window
 	Place      string         // place of issue ("Zürich, 01.12.2026")
 	Date       time.Time

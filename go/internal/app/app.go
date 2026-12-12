@@ -30,7 +30,8 @@ type Store interface {
 	Upsert(ctx context.Context, sessions []zaptec.Session) (int, error)
 	Sessions(ctx context.Context, from, to time.Time) ([]billing.Session, error)
 	InvoiceSent(ctx context.Context, userID string, period billing.Month) (bool, error)
-	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64) error
+	MarkInvoiceSent(ctx context.Context, u billing.Usage, period billing.Month, gross int64, reference string) error
+	CustomerNumber(ctx context.Context, userID string) (int64, error)
 	ReportSent(ctx context.Context, year int) (bool, error)
 	MarkReportSent(ctx context.Context, year int) error
 	Invoiced(ctx context.Context, from, to billing.Month) ([]billing.Recorded, error)
@@ -190,10 +191,20 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			failed = append(failed, u.UserID)
 			continue
 		}
+		customer, err := a.Store.CustomerNumber(ctx, u.UserID)
+		if err != nil {
+			return fmt.Errorf("read customer number: %w", err)
+		}
+		ref, err := billing.Reference(b.IBAN, b.ReferencePrefix, customer, period)
+		if err != nil {
+			l.Error("no payment reference", "error", err)
+			failed = append(failed, u.UserID)
+			continue
+		}
 		debtor := b.Debtor
 		debtor.Name = displayName(u)
 		pdf, err := document.RenderInvoice(document.Invoice{
-			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: b.Reference,
+			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: ref,
 			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period, Location: loc,
 			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName,
 		})
@@ -216,7 +227,7 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 			continue
 		}
 		if !a.Cfg.DryRun {
-			if err := a.Store.MarkInvoiceSent(ctx, u, period, bill.Gross); err != nil {
+			if err := a.Store.MarkInvoiceSent(ctx, u, period, bill.Gross, ref); err != nil {
 				return fmt.Errorf("invoice for %s sent but not recorded (it may be sent again): %w", u.UserID, err)
 			}
 		}

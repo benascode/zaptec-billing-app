@@ -2,6 +2,8 @@
 // installation-specific has a default: names, addresses, IBAN, reference
 // and credentials always come from the environment (a local .env file for
 // Docker Compose, a Kubernetes Secret on OpenShift).
+//
+// Payment references are generated per invoice (see billing.Reference).
 package config
 
 import (
@@ -59,14 +61,14 @@ type Config struct {
 	}
 
 	Billing struct {
-		Tariff     billing.Tariff
-		TariffName string
-		Creditor   qrbill.Address
-		IBAN       string
-		Reference  string
-		Debtor     qrbill.Address // street, building, post code, town of the property; name per user
-		Place      string
-		Signature  string
+		Tariff          billing.Tariff
+		TariffName      string
+		Creditor        qrbill.Address
+		IBAN            string
+		ReferencePrefix string         // digits put in front of every payment reference
+		Debtor          qrbill.Address // street, building, post code, town of the property; name per user
+		Place           string
+		Signature       string
 	}
 
 	Report struct {
@@ -141,7 +143,10 @@ func LoadFrom(get Getenv) (*Config, error) {
 		Country:        r.str("CREDITOR_COUNTRY", "CH"),
 	}
 	c.Billing.IBAN = r.str("CREDITOR_IBAN", "")
-	c.Billing.Reference = r.str("PAYMENT_REFERENCE", "")
+	c.Billing.ReferencePrefix = r.str("PAYMENT_REFERENCE_PREFIX", "")
+	if r.str("PAYMENT_REFERENCE", "") != "" {
+		r.fail("PAYMENT_REFERENCE", errors.New("no longer used: every invoice gets its own reference (optional PAYMENT_REFERENCE_PREFIX)"))
+	}
 	c.Billing.Debtor = qrbill.Address{
 		Street:         r.str("DEBTOR_STREET", ""),
 		BuildingNumber: r.str("DEBTOR_BUILDING_NUMBER", ""),
@@ -242,14 +247,22 @@ func (c *Config) NeedInvoice() error {
 	if err := c.NeedMail(); err != nil {
 		return err
 	}
-	// Validate creditor, IBAN, reference and the property address with a
-	// placeholder debtor name.
+	// Validate creditor, IBAN, reference prefix and the property address
+	// with a placeholder debtor and the longest customer number expected.
+	maxCustomer := int64(999999) // creditor reference: 21 characters
+	if qrbill.IsQRIBAN(c.Billing.IBAN) {
+		maxCustomer = 99999999 // QR reference: 26 digits
+	}
+	ref, err := billing.Reference(c.Billing.IBAN, c.Billing.ReferencePrefix, maxCustomer, billing.Month{Year: 2099, Month: time.December})
+	if err != nil {
+		return fmt.Errorf("PAYMENT_REFERENCE_PREFIX: %w", err)
+	}
 	debtor := c.Billing.Debtor
 	debtor.Name = "x"
 	b := qrbill.Bill{IBAN: c.Billing.IBAN, Creditor: c.Billing.Creditor, Currency: "CHF",
-		Debtor: &debtor, Reference: c.Billing.Reference}
+		Debtor: &debtor, Reference: ref}
 	if err := b.Validate(); err != nil {
-		return fmt.Errorf("invoice settings (CREDITOR_*, DEBTOR_*, PAYMENT_REFERENCE): %w", err)
+		return fmt.Errorf("invoice settings (CREDITOR_*, DEBTOR_*): %w", err)
 	}
 	return nil
 }

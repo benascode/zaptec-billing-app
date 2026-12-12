@@ -35,7 +35,7 @@ func open(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	for _, tbl := range []string{"charge_sessions", "invoices", "reports"} {
+	for _, tbl := range []string{"charge_sessions", "invoices", "reports", "customers"} {
 		if _, err := s.pool.Exec(ctx, "TRUNCATE "+tbl); err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestRecords(t *testing.T) {
 		t.Fatalf("before: %v %v", sent, err)
 	}
 	for range 2 {
-		if err := s.MarkInvoiceSent(ctx, u, p, 490); err != nil {
+		if err := s.MarkInvoiceSent(ctx, u, p, 490, "RF18539007547034"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,6 +108,19 @@ func TestRecords(t *testing.T) {
 	rec, err := s.Invoiced(ctx, billing.Month{Year: 2026, Month: time.January}, billing.Month{Year: 2027, Month: time.January})
 	if err != nil || len(rec) != 1 || rec[0].Period != p || rec[0].Gross != 490 || rec[0].EnergyKWh.Cmp(rat("15")) != 0 {
 		t.Errorf("invoiced %+v, %v", rec, err)
+	}
+	var ref string
+	if err := s.pool.QueryRow(ctx, `SELECT reference FROM invoices WHERE user_id = 'u1'`).Scan(&ref); err != nil || ref != "RF18539007547034" {
+		t.Errorf("reference %q, %v", ref, err)
+	}
+	n1, err := s.CustomerNumber(ctx, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, _ := s.CustomerNumber(ctx, "u2")
+	again, _ := s.CustomerNumber(ctx, "u1")
+	if n1 == n2 || again != n1 {
+		t.Errorf("customer numbers u1 %d, u2 %d, u1 again %d", n1, n2, again)
 	}
 	unlock, err := s.Lock(ctx, "invoice")
 	if err != nil {
