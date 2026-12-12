@@ -232,3 +232,28 @@ func TestInstallations(t *testing.T) {
 		t.Error("no installation: no error")
 	}
 }
+
+func TestLanguages(t *testing.T) {
+	m := valid()
+	c, err := LoadFrom(env(m))
+	if err != nil || c.Billing.Language.Lang() != "de" || c.LanguageFor("x@example.com").Lang() != "de" {
+		t.Fatalf("default language: %v", err)
+	}
+	m["INVOICE_LANGUAGE"] = "it"
+	m["USER_LANGUAGES"] = "Anne@Example.com=FR, bob@example.com=en"
+	c, err = LoadFrom(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LanguageFor(" anne@example.com").Lang() != "fr" || c.LanguageFor("bob@example.com").Lang() != "en" ||
+		c.LanguageFor("carla@example.com").Lang() != "it" {
+		t.Error("user languages not applied")
+	}
+	for k, v := range map[string]string{"INVOICE_LANGUAGE": "rm", "USER_LANGUAGES": "anne@example.com:fr"} {
+		m := valid()
+		m[k] = v
+		if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%q: %v", k, v, err)
+		}
+	}
+}

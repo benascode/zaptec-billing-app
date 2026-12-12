@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
@@ -24,22 +25,20 @@ type Invoice struct {
 	Bill       billing.Bill
 	VATPercent *big.Rat
 	TariffName string // e.g. "Hochtarif"
+	Text       i18n.T // language of the invoice
 }
 
 // maxLines is how many price lines fit above the payment part.
 const maxLines = 3
 
-var monthNames = [...]string{"Januar", "Februar", "März", "April", "Mai", "Juni",
-	"Juli", "August", "September", "Oktober", "November", "Dezember"}
-
-// MonthName returns the German name of a month and its year.
-func MonthName(m billing.Month) string {
-	return fmt.Sprintf("%s %d", monthNames[m.Month-1], m.Year)
-}
+// MonthName returns the name of a month and its year in the language of t.
+func MonthName(t i18n.T, m billing.Month) string { return t.Month(m.Year, m.Month) }
 
 // RenderInvoice returns the invoice as a PDF.
 func RenderInvoice(inv Invoice) ([]byte, error) {
-	c := newCanvas("Rechnung "+MonthName(inv.Period), inv.Date)
+	t := inv.Text
+	month := MonthName(t, inv.Period)
+	c := newCanvas(t.F("invoice.title", month), inv.Date)
 	const left, right = 20.0, pageW - 20
 	lineH := 12 * ptMM * 1.25
 
@@ -49,7 +48,7 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	c.lines(125, 55, lineH, inv.Debtor.PrintLines()...)
 
 	c.font(true, 14)
-	c.text(left, 95, "Rechnung "+MonthName(inv.Period))
+	c.text(left, 95, t.F("invoice.title", month))
 	c.font(false, 10)
 	c.textRight(right, 105, fmt.Sprintf("%s, %s", inv.Place, inv.Date.Format("02.01.2006")))
 
@@ -59,10 +58,10 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 	c.fillRect(left, y, right-left, 8, 74, 77, 81)
 	c.pdf.SetTextColor(255, 255, 255)
 	c.font(true, 10)
-	c.text(cols[0]+2, y+2, "Pos.")
-	c.text(cols[1]+2, y+2, "kWh")
-	c.text(cols[2]+2, y+2, "Bezeichnung")
-	c.textRight(cols[3]-2, y+2, "Betrag")
+	c.text(cols[0]+2, y+2, t.S("invoice.col.pos"))
+	c.text(cols[1]+2, y+2, t.S("invoice.col.kwh"))
+	c.text(cols[2]+2, y+2, t.S("invoice.col.desc"))
+	c.textRight(cols[3]-2, y+2, t.S("invoice.col.amount"))
 	c.pdf.SetTextColor(0, 0, 0)
 
 	if n := len(inv.Bill.Lines); n == 0 || n > maxLines {
@@ -75,54 +74,54 @@ func RenderInvoice(inv Invoice) ([]byte, error) {
 		prices[l.Price.From] = true
 	}
 	for i, l := range inv.Bill.Lines {
-		head := "Strom für die Ladestation, " + MonthName(inv.Period)
+		head := t.F("invoice.line.single", month)
 		if len(inv.Bill.Lines) > 1 {
 			var parts []string
 			if inv.Bill.Installations > 1 {
-				parts = append(parts, installationName(l))
+				parts = append(parts, installationName(t, l))
 			}
 			if len(prices) > 1 {
 				parts = append(parts, span(l, inv.Period, inv.Location))
 			}
-			head = "Strom " + strings.Join(parts, ", ")
+			head = t.F("invoice.line.multi", strings.Join(parts, ", "))
 		}
 		c.text(cols[0]+2, y, fmt.Sprint(i+1))
 		c.text(cols[1]+2, y, billing.KWh(l.EnergyKWh, 2))
 		c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(l.Net))
 		y = c.lines(cols[2]+2, y, lineH, head,
-			fmt.Sprintf("%s à CHF %s/kWh inkl. MwSt.", strings.TrimSpace(inv.TariffName), l.Price.PerKWh.FloatString(4))) + 2
+			t.F("invoice.line.price", strings.TrimSpace(inv.TariffName), l.Price.PerKWh.FloatString(4))) + 2
 	}
 	c.pdf.SetStrokeColor(180, 180, 180)
 	c.line(left, y, right, y, 0.2)
 	y += 3
 	vat := strings.TrimRight(strings.TrimRight(inv.VATPercent.FloatString(2), "0"), ".")
-	c.text(cols[2]+2, y, "MwSt. "+vat+" %")
+	c.text(cols[2]+2, y, t.F("invoice.vat", vat))
 	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Bill.VAT))
 	y += lineH + 2
 	c.line(left, y, right, y, 0.2)
 	y += 3
 	c.font(true, 10)
-	c.text(cols[2]+2, y, "Rechnungstotal")
+	c.text(cols[2]+2, y, t.S("invoice.total"))
 	c.textRight(cols[3]-2, y, "CHF "+billing.CHFGrouped(inv.Bill.Gross))
 	y += lineH + 1
 	c.pdf.SetStrokeColor(0, 0, 0)
 	c.line(left, y, right, y, 0.4)
 
 	debtor := inv.Debtor
-	c.paymentPart(qrbill.Bill{
+	c.paymentPart(t, qrbill.Bill{
 		IBAN:      inv.IBAN,
 		Creditor:  inv.Creditor,
 		Amount:    inv.Bill.Gross,
 		Currency:  "CHF",
 		Debtor:    &debtor,
 		Reference: inv.Reference,
-		Message:   "Ladestation " + MonthName(inv.Period),
+		Message:   t.F("invoice.message", month),
 	})
 	return c.bytes()
 }
 
 // installationName is the installation's name, or the start of its ID.
-func installationName(l billing.Line) string {
+func installationName(t i18n.T, l billing.Line) string {
 	if l.InstallationName != "" {
 		return l.InstallationName
 	}
@@ -130,7 +129,7 @@ func installationName(l billing.Line) string {
 	if len(id) > 8 {
 		id = id[:8]
 	}
-	return "Installation " + id
+	return t.F("invoice.installation", id)
 }
 
 // span returns the days of the period a price line covers, e.g.

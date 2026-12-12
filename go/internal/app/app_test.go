@@ -523,3 +523,21 @@ func TestCollectSeveralInstallations(t *testing.T) {
 		t.Errorf("check: %v", err)
 	}
 }
+
+func TestInvoiceInUserLanguage(t *testing.T) {
+	a, _, _, m := newApp(t, map[string]string{"USER_LANGUAGES": "beat@example.com=fr"})
+	_ = a.Invoice(context.Background(), november)
+	for _, msg := range m.sent {
+		switch msg.To[0] {
+		case "beat@example.com":
+			if msg.Subject != "Facture borne de recharge novembre 2026" || !strings.HasPrefix(msg.Body, "Bonjour Beat Beispiel") ||
+				!strings.HasPrefix(msg.Attachments[0].Name, "Facture-2026-11-") {
+				t.Errorf("French mail %q / %q / %q", msg.Subject, msg.Body, msg.Attachments[0].Name)
+			}
+		case "anna@example.com":
+			if msg.Subject != "Rechnung Ladestation November 2026" || !strings.HasPrefix(msg.Body, "Guten Tag Anna Muster") {
+				t.Errorf("German mail %q / %q", msg.Subject, msg.Body)
+			}
+		}
+	}
+}

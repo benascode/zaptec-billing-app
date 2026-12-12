@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
+	"github.com/benascode/zaptec-billing-app/go/internal/i18n"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
 )
 
@@ -69,6 +70,8 @@ type Config struct {
 		Debtor          qrbill.Address // street, building, post code, town of the property; name per user
 		Place           string
 		Signature       string
+		Language        i18n.T            // invoices, report and their mails
+		UserLanguages   map[string]i18n.T // by lower-case e-mail address
 	}
 
 	Report struct {
@@ -156,9 +159,11 @@ func LoadFrom(get Getenv) (*Config, error) {
 	}
 	c.Billing.Place = r.str("INVOICE_PLACE", "")
 	c.Billing.Signature = r.str("MAIL_SIGNATURE", "")
+	c.Billing.Language = r.language("INVOICE_LANGUAGE")
+	c.Billing.UserLanguages = r.userLanguages("USER_LANGUAGES")
 
 	c.Report.To = r.str("REPORT_TO", "")
-	c.Report.Salutation = r.str("REPORT_SALUTATION", "Guten Tag")
+	c.Report.Salutation = r.str("REPORT_SALUTATION", "") // empty: the language's greeting
 	c.Report.Title = r.str("REPORT_TITLE", "")
 
 	c.Schedule.CollectEvery = r.duration("COLLECT_INTERVAL", time.Hour)
@@ -421,6 +426,42 @@ func (r *reader) list(oneKey, listKey string) []string {
 		}
 	}
 	return out
+}
+
+func (r *reader) language(key string) i18n.T {
+	t, err := i18n.For(r.str(key, i18n.Default))
+	if err != nil {
+		r.fail(key, err)
+	}
+	return t
+}
+
+// userLanguages reads "address=language" entries separated by commas or
+// spaces.
+func (r *reader) userLanguages(key string) map[string]i18n.T {
+	out := map[string]i18n.T{}
+	for _, e := range strings.FieldsFunc(r.str(key, ""), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' }) {
+		addr, lang, ok := strings.Cut(e, "=")
+		if !ok || !strings.Contains(addr, "@") {
+			r.fail(key, fmt.Errorf("%q: want address=language", e))
+			return nil
+		}
+		t, err := i18n.For(strings.ToLower(lang))
+		if err != nil {
+			r.fail(key, fmt.Errorf("%s: %w", addr, err))
+			return nil
+		}
+		out[strings.ToLower(addr)] = t
+	}
+	return out
+}
+
+// LanguageFor returns the language of a user's invoice.
+func (c *Config) LanguageFor(email string) i18n.T {
+	if t, ok := c.Billing.UserLanguages[strings.ToLower(strings.TrimSpace(email))]; ok {
+		return t
+	}
+	return c.Billing.Language
 }
 
 // maxPricesPerMonth is how many price lines fit on one invoice.

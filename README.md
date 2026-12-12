@@ -43,6 +43,9 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
 - **Monthly invoice per user** for the previous month: energy, price per kWh
   (VAT included; fixed or by date, e.g. quarterly), net amount, VAT and
   total, rounded to 5 Rappen.
+- **Invoices, report and mails in German, French, Italian or English**,
+  per user if needed; the payment part uses the labels of the SIX style
+  guide in each language.
 - **Swiss QR-bill** payment part following the Swiss Implementation
   Guidelines 2.3: QR-IBAN with QR reference or IBAN with creditor
   reference (ISO 11649), structured addresses, QR code with Swiss cross,
@@ -187,7 +190,9 @@ values (the SIX sample payee).
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `REPORT_TO` | yes³ | | recipient of the annual report (the only one: it shows every user's usage) |
-| `REPORT_SALUTATION`, `REPORT_TITLE` | | `Guten Tag`, empty | first line of the mail, subtitle of the report |
+| `REPORT_SALUTATION`, `REPORT_TITLE` | | greeting of the language, empty | first line of the mail, subtitle of the report |
+| `INVOICE_LANGUAGE` | | `de` | language of invoices, report and mails: `de`, `fr`, `it` or `en` |
+| `USER_LANGUAGES` | | | other languages per user, e.g. `anne@example.com=fr,bob@example.com=en` (Zaptec has no language per user) |
 | `COLLECT_INTERVAL` | | `1h` | `run` only |
 | `INVOICE_DAY`, `INVOICE_TIME` | | `1`, `06:00` | `run` only (CronJob: `openshift/cronjobs.yml`) |
 | `REPORT_TIME` | | `07:00` | `run` only, on 1 January |
@@ -436,7 +441,8 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
   interface such as EBICS); no payment reminders.
 - Only users with a Zaptec account are billed; sessions without a user are
   ignored.
-- The text of invoices and mails is German.
+- Invoice and mail texts in German, French, Italian and English only;
+  amounts and dates use the Swiss format in every language.
 
 ## Development
 
@@ -461,6 +467,7 @@ cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 | `go/internal/store/` | PostgreSQL schema and queries |
 | `go/internal/mail/` | SMTP and dry-run output |
 | `go/internal/config/` | environment variables and their checks |
+| `go/internal/i18n/` | texts in German, French, Italian, English (`locales/*.json`) |
 | `dockerfiles/Dockerfile` | multi-arch image (distroless), build context `go/` |
 | `docker-compose/` | `compose.yml`, `.env.example`, `output/`, `logo/` |
 | `openshift/` | Kubernetes/OpenShift manifests (kustomize) |

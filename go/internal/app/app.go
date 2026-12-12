@@ -223,23 +223,25 @@ func (a *App) Invoice(ctx context.Context, period billing.Month) error {
 		}
 		debtor := b.Debtor
 		debtor.Name = displayName(u)
+		t := a.Cfg.LanguageFor(u.UserEmail)
 		pdf, err := document.RenderInvoice(document.Invoice{
 			LogoFile: a.Cfg.LogoFile, Creditor: b.Creditor, IBAN: b.IBAN, Reference: ref,
 			Debtor: debtor, Place: b.Place, Date: a.now().In(loc), Period: period, Location: loc,
-			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName,
+			Bill: bill, VATPercent: b.Tariff.VATPercent, TariffName: b.TariffName, Text: t,
 		})
 		if err != nil {
 			l.Error("invoice not rendered", "error", err)
 			failed = append(failed, u.UserID)
 			continue
 		}
-		month := document.MonthName(period)
+		month := document.MonthName(t, period)
 		msg := mail.Message{
 			To:      []string{u.UserEmail},
-			Subject: "Rechnung Ladestation " + month,
-			Body: fmt.Sprintf("Guten Tag %s\n\nIm Anhang finden Sie die Rechnung für den Strom, den Sie im %s an der Ladestation bezogen haben (%s kWh, CHF %s).\n\nFreundliche Grüsse\n%s\n",
-				debtor.Name, month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross), b.Signature),
-			Attachments: []mail.Attachment{{Name: fmt.Sprintf("Rechnung-%s-%s.pdf", period, fileName(u)), Data: pdf}},
+			Subject: t.F("mail.invoice.subject", month),
+			Body: fmt.Sprintf("%s %s\n\n%s\n\n%s\n%s\n", t.S("mail.salutation"), debtor.Name,
+				t.F("mail.invoice.body", month, billing.KWh(bill.EnergyKWh, 2), billing.CHFGrouped(bill.Gross)),
+				t.S("mail.regards"), b.Signature),
+			Attachments: []mail.Attachment{{Name: t.F("invoice.file", period, fileName(u)), Data: pdf}},
 		}
 		if err := a.Mail.Send(ctx, msg); err != nil {
 			l.Error("invoice not sent", "error", err)
@@ -298,8 +300,10 @@ func (a *App) Report(ctx context.Context, year int) error {
 	if err != nil {
 		return fmt.Errorf("price the annual report: %w", err)
 	}
+	t := a.Cfg.Billing.Language
 	pdf, err := document.RenderReport(document.Report{
 		LogoFile: a.Cfg.LogoFile, Title: a.Cfg.Report.Title, Year: year, Date: a.now().In(loc), Users: users,
+		Text: t,
 	})
 	if err != nil {
 		return fmt.Errorf("render report: %w", err)
@@ -316,14 +320,18 @@ func (a *App) Report(ctx context.Context, year int) error {
 	}
 	openText := ""
 	if open > 0 {
-		openText = fmt.Sprintf(" Noch nicht bezahlt: CHF %s.", billing.CHFGrouped(open))
+		openText = " " + t.F("mail.report.open", billing.CHFGrouped(open))
+	}
+	salutation := a.Cfg.Report.Salutation
+	if salutation == "" {
+		salutation = t.S("mail.salutation")
 	}
 	msg := mail.Message{
 		To:      []string{a.Cfg.Report.To},
-		Subject: fmt.Sprintf("Jahresbericht Ladestationen %d", year),
-		Body: fmt.Sprintf("%s\n\nIm Anhang finden Sie den Jahresbericht %d der Ladestationen (%d Nutzer, %s kWh).%s\n\nFreundliche Grüsse\n%s\n",
-			a.Cfg.Report.Salutation, year, len(users), billing.KWh(total, 1), openText, a.Cfg.Billing.Signature),
-		Attachments: []mail.Attachment{{Name: fmt.Sprintf("Jahresbericht-%d.pdf", year), Data: pdf}},
+		Subject: t.F("mail.report.subject", year),
+		Body: fmt.Sprintf("%s\n\n%s%s\n\n%s\n%s\n", salutation,
+			t.F("mail.report.body", year, len(users), billing.KWh(total, 1)), openText, t.S("mail.regards"), a.Cfg.Billing.Signature),
+		Attachments: []mail.Attachment{{Name: t.F("report.file", year), Data: pdf}},
 	}
 	if err := a.Mail.Send(ctx, msg); err != nil {
 		return fmt.Errorf("send annual report: %w", err)
