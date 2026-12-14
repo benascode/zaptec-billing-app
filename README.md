@@ -339,16 +339,6 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
   as `Retry-After` says.
 - **Parallel runs:** a second `invoice` (or `report`) while one is running
   stops with "another run is in progress".
-- **Upgrade from 1.0.x:** the first collect after the upgrade fetches the
-  last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
-  session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
-  reference). Going back to 1.0.x needs its settings again: a QR-IBAN,
-  `PAYMENT_REFERENCE`, `ZAPTEC_INSTALLATION_ID` and `TARIFF_CHF_PER_KWH`,
-  each as secret and in the `env` and names list of the deploy workflow
-  (or the 1.0.x workflow).
-- **Upgrade from 1.1.0:** payment matching was removed; the first run
-  drops the `payments` table (imported bank data). Payment references
-  stay on the invoices.
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or
