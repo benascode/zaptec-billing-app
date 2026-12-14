@@ -6,18 +6,15 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/benascode/zaptec-billing-app/go/internal/billing"
-	"github.com/benascode/zaptec-billing-app/go/internal/camt"
 	"github.com/benascode/zaptec-billing-app/go/internal/config"
 	"github.com/benascode/zaptec-billing-app/go/internal/mail"
 	"github.com/benascode/zaptec-billing-app/go/internal/qrbill"
-	"github.com/benascode/zaptec-billing-app/go/internal/store"
 	"github.com/benascode/zaptec-billing-app/go/internal/zaptec"
 )
 
@@ -58,8 +55,6 @@ type fakeStore struct {
 	locked   bool
 	refs     map[string]string // user+period -> reference
 	numbers  map[string]int64
-	payments []camt.Payment
-	unpaid   []store.InvoiceStatus
 }
 
 func newStore() *fakeStore {
@@ -103,15 +98,6 @@ func (s *fakeStore) MarkInvoiceSent(_ context.Context, u billing.Usage, p billin
 	s.refs[u.UserID+p.String()] = ref
 	return nil
 }
-
-func (s *fakeStore) AddPayments(_ context.Context, ps []camt.Payment) (int, error) {
-	s.payments = append(s.payments, ps...)
-	return len(ps), nil
-}
-
-func (s *fakeStore) Unpaid(context.Context) ([]store.InvoiceStatus, error) { return s.unpaid, nil }
-
-func (s *fakeStore) Unmatched(context.Context) ([]camt.Payment, error) { return s.payments, nil }
 
 func (s *fakeStore) CustomerNumber(_ context.Context, user string) (int64, error) {
 	if s.numbers[user] == 0 {
@@ -463,39 +449,6 @@ func TestInvoiceReferences(t *testing.T) {
 	}
 }
 
-func TestImportPayments(t *testing.T) {
-	a, _, st, _ := newApp(t, nil)
-	f, err := os.Open("../camt/testdata/camt054.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	res, added, err := a.ImportPayments(context.Background(), f)
-	if err != nil || added != 2 || len(res.Skipped) != 2 || len(st.payments) != 2 {
-		t.Errorf("import: %d new, %d skipped, %v", added, len(res.Skipped), err)
-	}
-	if _, _, err := a.ImportPayments(context.Background(), strings.NewReader("<x/>")); err == nil {
-		t.Error("not a camt file: no error")
-	}
-	st.unpaid = []store.InvoiceStatus{{UserID: "anna"}}
-	unpaid, unmatched, err := a.OpenItems(context.Background())
-	if err != nil || len(unpaid) != 1 || len(unmatched) != 2 {
-		t.Errorf("open items %v %v %v", unpaid, unmatched, err)
-	}
-}
-
-func TestReportShowsOpenAmount(t *testing.T) {
-	a, _, st, m := newApp(t, map[string]string{"DRY_RUN": "true"})
-	a.Now = func() time.Time { return zurich(2027, 1, 1, 7) }
-	st.recorded = []billing.Recorded{{UserID: "anna", Period: november, EnergyKWh: rat("15"), Gross: 490, Reference: "RF10000004202611", Paid: 200}}
-	if err := a.Report(context.Background(), 2026); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(m.sent[0].Body, "Noch nicht bezahlt: CHF 2.90.") {
-		t.Errorf("body %q", m.sent[0].Body)
-	}
-}
-
 func TestCollectSeveralInstallations(t *testing.T) {
 	a, api, st, _ := newApp(t, map[string]string{"ZAPTEC_INSTALLATION_ID": "", "ZAPTEC_INSTALLATION_IDS": "inst-a, inst-b", "ZAPTEC_HISTORY_MONTHS": "1"})
 	api.sessions = []zaptec.Session{
@@ -542,29 +495,6 @@ func TestInvoiceInUserLanguage(t *testing.T) {
 			if msg.Subject != "Rechnung Ladestation November 2026" || !strings.HasPrefix(msg.Body, "Guten Tag Anna Muster") {
 				t.Errorf("German mail %q / %q", msg.Subject, msg.Body)
 			}
-		}
-	}
-}
-
-func TestImportPaymentsChecksAccount(t *testing.T) {
-	data, err := os.ReadFile("../camt/testdata/camt054.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := strings.Replace(string(data), "<Ntfctn>", "<Ntfctn><Acct><Id><IBAN>CH56 0483 5012 3456 7800 9</IBAN></Id></Acct>", 1)
-	// A file that names no IBAN is not trusted once an account is checked.
-	a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": "CH5604835012345678009"})
-	if res, _, err := a.ImportPayments(context.Background(), strings.NewReader(string(data))); err != nil || len(res.Payments) != 0 {
-		t.Errorf("file without account: %d payments, %v", len(res.Payments), err)
-	}
-	for account, want := range map[string]int{"CH5604835012345678009": 2, "CH93 0076 2011 6238 5295 7": 0} {
-		a, _, _, _ := newApp(t, map[string]string{"PAYMENT_ACCOUNT_IBAN": account})
-		res, _, err := a.ImportPayments(context.Background(), strings.NewReader(doc))
-		if err != nil || len(res.Payments) != want {
-			t.Errorf("%s: %d payments, %v", account, len(res.Payments), err)
-		}
-		if want == 0 && !strings.Contains(strings.Join(res.Skipped, "\n"), "booked on another account (CH56 0483 5012 3456 7800 9)") {
-			t.Errorf("skipped %q", res.Skipped)
 		}
 	}
 }

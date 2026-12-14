@@ -50,7 +50,7 @@ const (
 // or none.
 func (b Bill) RefType() (string, error) {
 	iban := compact(b.IBAN)
-	if err := ValidateIBAN(iban); err != nil {
+	if err := validateIBAN(iban); err != nil {
 		return "", err
 	}
 	ref := compact(b.Reference)
@@ -191,9 +191,9 @@ func (a Address) PrintLines() []string {
 
 func compact(s string) string { return strings.ToUpper(strings.ReplaceAll(s, " ", "")) }
 
-// ValidateIBAN checks a compact Swiss or Liechtenstein IBAN: country,
+// validateIBAN checks a compact Swiss or Liechtenstein IBAN: country,
 // check digits, a five-digit institution ID and the mod 97 checksum.
-func ValidateIBAN(iban string) error {
+func validateIBAN(iban string) error {
 	if len(iban) != 21 || (iban[:2] != "CH" && iban[:2] != "LI") || strings.Trim(iban[2:9], "0123456789") != "" {
 		return fmt.Errorf("IBAN %q: want a 21-character CH or LI IBAN", iban)
 	}

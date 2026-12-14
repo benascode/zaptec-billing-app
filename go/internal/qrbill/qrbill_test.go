@@ -152,7 +152,7 @@ func TestValidateIBAN(t *testing.T) {
 		"CH410A835012345678009": false, // but not in the institution ID
 		"DE5604835012345678009": false,
 	} {
-		if err := ValidateIBAN(iban); (err == nil) != ok {
+		if err := validateIBAN(iban); (err == nil) != ok {
 			t.Errorf("%s: %v", iban, err)
 		}
 	}
