@@ -258,25 +258,8 @@ func TestLanguages(t *testing.T) {
 	}
 }
 
-func TestPaymentAccount(t *testing.T) {
-	for _, tc := range []struct{ iban, account, want string }{
-		{"CH44 3199 9123 0008 8901 2", "", ""}, // QR-IBAN: booked on another IBAN
-		{"CH44 3199 9123 0008 8901 2", "ch56 0483 5012 3456 7800 9", "CH5604835012345678009"},
-		{"CH58 0079 1123 0008 8901 2", "", "CH5800791123000889012"},
-	} {
-		m := valid()
-		m["CREDITOR_IBAN"], m["PAYMENT_ACCOUNT_IBAN"] = tc.iban, tc.account
-		c, err := LoadFrom(env(m))
-		if err != nil || c.PaymentAccount() != tc.want {
-			t.Errorf("%+v: %q, %v", tc, c.PaymentAccount(), err)
-		}
-	}
+func TestErrorsHideValues(t *testing.T) {
 	m := valid()
-	m["PAYMENT_ACCOUNT_IBAN"] = "CH00 1234 5678"
-	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "PAYMENT_ACCOUNT_IBAN") || strings.Contains(err.Error(), "5678") {
-		t.Errorf("invalid account: %v", err)
-	}
-	m = valid()
 	m["USER_LANGUAGES"] = "a@example.com=frsecret@example.com=it"
 	if _, err := LoadFrom(env(m)); err == nil || strings.Contains(err.Error(), "secret@example.com") {
 		t.Errorf("address in error: %v", err)

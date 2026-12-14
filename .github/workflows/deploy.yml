@@ -13,7 +13,7 @@ on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
     inputs:
       version:
-        description: Image version to deploy (a release, e.g. 1.1.0)
+        description: Image version to deploy (a release, e.g. 1.2.0)
         required: true
         type: string
 
@@ -120,7 +120,6 @@ jobs:
           CREDITOR_COUNTRY: ${{ secrets.CREDITOR_COUNTRY }}
           CREDITOR_IBAN: ${{ secrets.CREDITOR_IBAN }}
           PAYMENT_REFERENCE_PREFIX: ${{ secrets.PAYMENT_REFERENCE_PREFIX }}
-          PAYMENT_ACCOUNT_IBAN: ${{ secrets.PAYMENT_ACCOUNT_IBAN }}
           DEBTOR_STREET: ${{ secrets.DEBTOR_STREET }}
           DEBTOR_BUILDING_NUMBER: ${{ secrets.DEBTOR_BUILDING_NUMBER }}
           DEBTOR_POSTCODE: ${{ secrets.DEBTOR_POSTCODE }}
@@ -140,7 +139,7 @@ jobs:
             SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_SIGNATURE
             TARIFF_CHF_PER_KWH TARIFF_SCHEDULE TARIFF_NAME VAT_PERCENT
             CREDITOR_NAME CREDITOR_STREET CREDITOR_BUILDING_NUMBER CREDITOR_POSTCODE CREDITOR_TOWN
-            CREDITOR_COUNTRY CREDITOR_IBAN PAYMENT_REFERENCE_PREFIX PAYMENT_ACCOUNT_IBAN
+            CREDITOR_COUNTRY CREDITOR_IBAN PAYMENT_REFERENCE_PREFIX
             DEBTOR_STREET DEBTOR_BUILDING_NUMBER DEBTOR_POSTCODE DEBTOR_TOWN DEBTOR_COUNTRY INVOICE_PLACE
             INVOICE_LANGUAGE USER_LANGUAGES
             REPORT_TO REPORT_SALUTATION REPORT_TITLE DRY_RUN)

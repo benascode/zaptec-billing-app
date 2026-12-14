@@ -67,7 +67,6 @@ type Config struct {
 		Creditor        qrbill.Address
 		IBAN            string
 		ReferencePrefix string         // digits put in front of every payment reference
-		AccountIBAN     string         // account the bank books payments on, if not IBAN
 		Debtor          qrbill.Address // street, building, post code, town of the property; name per user
 		Place           string
 		Signature       string
@@ -148,13 +147,6 @@ func LoadFrom(get Getenv) (*Config, error) {
 	}
 	c.Billing.IBAN = r.str("CREDITOR_IBAN", "")
 	c.Billing.ReferencePrefix = r.str("PAYMENT_REFERENCE_PREFIX", "")
-	if v := r.str("PAYMENT_ACCOUNT_IBAN", ""); v != "" {
-		v = strings.ToUpper(strings.ReplaceAll(v, " ", ""))
-		if qrbill.ValidateIBAN(v) != nil { // the error would show the account
-			r.fail("PAYMENT_ACCOUNT_IBAN", errors.New("want a valid CH or LI IBAN"))
-		}
-		c.Billing.AccountIBAN = v
-	}
 	if r.str("PAYMENT_REFERENCE", "") != "" {
 		r.fail("PAYMENT_REFERENCE", errors.New("no longer used: every invoice gets its own reference (optional PAYMENT_REFERENCE_PREFIX)"))
 	}
@@ -544,18 +536,4 @@ func (r *reader) clock(key string, def Clock) Clock {
 		return def
 	}
 	return Clock{t.Hour(), t.Minute()}
-}
-
-// PaymentAccount returns the IBAN incoming payments must be booked on:
-// PAYMENT_ACCOUNT_IBAN, else CREDITOR_IBAN unless it is a QR-IBAN (the
-// bank books QR-IBAN payments on another IBAN). Empty means not checked.
-func (c *Config) PaymentAccount() string {
-	if c.Billing.AccountIBAN != "" {
-		return c.Billing.AccountIBAN
-	}
-	iban := strings.ToUpper(strings.ReplaceAll(c.Billing.IBAN, " ", ""))
-	if iban == "" || qrbill.IsQRIBAN(iban) {
-		return ""
-	}
-	return iban
 }

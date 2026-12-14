@@ -26,8 +26,7 @@ func RenderReport(r Report) ([]byte, error) {
 	c := newCanvas(heading, r.Date)
 	const left, right, bottom = 20.0, pageW - 20, pageH - 20
 	const rowH = 7.0
-	w := right - left
-	cols := []float64{left, left + 0.4*w, left + 0.6*w, left + 0.8*w, right}
+	cols := []float64{left, left + (right-left)/3, left + 2*(right-left)/3, right}
 
 	header := func() float64 {
 		c.logo(r.LogoFile, left, 12, 40, 14)
@@ -61,7 +60,7 @@ func RenderReport(r Report) ([]byte, error) {
 		c.text(left, y, t.F("report.empty", r.Year))
 	}
 	sumEnergy := new(big.Rat)
-	var sumGross, sumPaid int64
+	var sumGross int64
 	for _, u := range r.Users {
 		newPageIfNeeded(rowH * float64(len(u.Months)+3))
 		name := u.UserName
@@ -75,30 +74,23 @@ func RenderReport(r Report) ([]byte, error) {
 		y += rowH
 		c.fillRect(left, y, right-left, rowH, 225, 227, 230)
 		c.pdf.SetTextColor(0, 0, 0)
-		cell([]string{t.S("report.col.month"), t.S("report.col.kwh"), t.S("report.col.amount"), t.S("report.col.paid")}, true)
+		cell([]string{t.S("report.col.month"), t.S("report.col.kwh"), t.S("report.col.amount")}, true)
 		y += rowH
-		var paid int64
 		for _, m := range u.Months {
-			p := "–"
-			if m.Paid != nil {
-				p = billing.CHFGrouped(*m.Paid)
-				paid += *m.Paid
-			}
-			cell([]string{MonthName(t, m.Month), billing.KWh(m.EnergyKWh, 3), billing.CHFGrouped(m.Cost.Gross), p}, false)
+			cell([]string{MonthName(t, m.Month), billing.KWh(m.EnergyKWh, 3), billing.CHFGrouped(m.Cost.Gross)}, false)
 			y += rowH
 		}
 		c.pdf.SetStrokeColor(0, 0, 0)
 		c.line(left, y, right, y, 0.3)
-		cell([]string{t.S("report.total"), billing.KWh(u.TotalEnergy, 3), billing.CHFGrouped(u.TotalGross), billing.CHFGrouped(paid)}, true)
+		cell([]string{t.S("report.total"), billing.KWh(u.TotalEnergy, 3), billing.CHFGrouped(u.TotalGross)}, true)
 		y += rowH + 5
 		sumEnergy.Add(sumEnergy, u.TotalEnergy)
 		sumGross += u.TotalGross
-		sumPaid += paid
 	}
 	if len(r.Users) > 1 {
 		newPageIfNeeded(rowH * 2)
 		c.line(left, y, right, y, 0.6)
-		cell([]string{t.S("report.grand_total"), billing.KWh(sumEnergy, 3), billing.CHFGrouped(sumGross), billing.CHFGrouped(sumPaid)}, true)
+		cell([]string{t.S("report.grand_total"), billing.KWh(sumEnergy, 3), billing.CHFGrouped(sumGross)}, true)
 	}
 	return c.bytes()
 }

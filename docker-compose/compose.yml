@@ -26,7 +26,7 @@ services:
       - no-new-privileges:true
 
   zaptecctl:
-    image: ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION:-1.1.0}
+    image: ghcr.io/benascode/zaptec-billing-app:${ZAPTEC_BILLING_VERSION:-1.2.0}
     build:
       context: ../go
       dockerfile: ../dockerfiles/Dockerfile

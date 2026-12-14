@@ -29,7 +29,6 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
 - [Operations](#operations)
 - [Security](#security)
 - [Design notes](#design-notes)
-- [Limitations](#limitations)
 - [Development](#development)
 - [License](#license)
 
@@ -55,15 +54,11 @@ report. It runs on OpenShift/Kubernetes as CronJobs or on any Docker host
   and month, e.g. customer 4 for November 2026: QR reference
   `00 00000 00000 00000 00420 26110` or creditor reference
   `RF10 0000 0420 2611`. The customer number is assigned on the first
-  invoice and kept; the reference is stored with the invoice record.
+  invoice and kept; the reference is stored with the invoice record, so
+  the payments can be matched in the accounting.
 - **Annual report** with the monthly energy and costs of every user (for
-  invoiced months exactly what was invoiced) and what was paid, sent only
-  to the administrator (`REPORT_TO`).
-- **Payment matching:** `payments import` reads the bank's camt.054 or
-  camt.053 file (ISO 20022, any version) and matches booked CHF credits to
-  the invoices by reference; `payments open` lists open, partly paid and
-  overpaid invoices and payments that match no invoice. A file can be
-  imported again without counting payments twice.
+  invoiced months exactly what was invoiced), sent only to the
+  administrator (`REPORT_TO`).
 - **Sent once**: every sent invoice and report is recorded in the database;
   a repeated or retried run only sends what is missing, and parallel runs
   are blocked by a database lock.
@@ -94,9 +89,6 @@ flowchart LR
    theirs are skipped.
 3. **report** (1 January, 07:00) collects first, renders the annual report
    for the previous year and mails it once.
-4. **payments import** (by hand, whenever the bank file is there) stores
-   the incoming payments; invoices count as paid when the payments with
-   their reference add up to the invoiced amount.
 
 Before invoicing or reporting an older period, collect reads back to its
 start, so the data is complete even on a fresh database.
@@ -182,7 +174,6 @@ values (the SIX sample payee).
 | `CREDITOR_COUNTRY` | | `CH` | |
 | `CREDITOR_IBAN` | yes | | IBAN of the payee: a QR-IBAN gives QR references, a normal IBAN creditor references (RF) |
 | `PAYMENT_REFERENCE_PREFIX` | no | | digits in front of every reference (at most 12 with a QR-IBAN, 9 with an IBAN), e.g. a customer ID the bank requires |
-| `PAYMENT_ACCOUNT_IBAN` | no | `CREDITOR_IBAN` (not checked with a QR-IBAN) | account the bank books the payments on; `payments import` skips payments to other accounts in the same file. With a QR-IBAN set the IBAN of the account behind it |
 | `DEBTOR_STREET`, `DEBTOR_BUILDING_NUMBER`, `DEBTOR_POSTCODE`, `DEBTOR_TOWN` | yes² | | address of the property, one for all installations and users; the name is the Zaptec user's name |
 | `DEBTOR_COUNTRY` | | `CH` | |
 | `INVOICE_PLACE` | yes | | place in the date line |
@@ -202,7 +193,7 @@ values (the SIX sample payee).
 | `DRY_RUN` | | `false` | write to `OUTPUT_DIR` instead of mailing; records no invoice, but assigns customer numbers (they are kept for the real run) |
 | `OUTPUT_DIR` | | `output` | relative to `/data` in the image |
 | `LOGO_FILE` | | | PNG or JPEG for invoice and report |
-| `ZAPTEC_BILLING_VERSION` | | `1.1.0` | image tag used by `docker-compose/compose.yml` |
+| `ZAPTEC_BILLING_VERSION` | | `1.2.0` | image tag used by `docker-compose/compose.yml` |
 
 ¹ not in dry-run mode. ² street and building number may be empty if the
 address has none. ³ for `report` and `run`.
@@ -217,8 +208,6 @@ zaptecctl invoice [--period YYYY-MM] [--dry-run]
 zaptecctl report  [--year YYYY] [--dry-run]
 zaptecctl run     [--dry-run]              all three on the built-in schedule
 zaptecctl check                            settings, database and Zaptec login; sends nothing
-zaptecctl payments import FILE...          store the payments of camt.053/054 files ("-" = stdin)
-zaptecctl payments open                    invoices not paid exactly, payments without invoice
 zaptecctl version
 ```
 
@@ -232,44 +221,6 @@ docker compose run --rm --user "$(id -u):$(id -g)" zaptecctl report --year 2026 
 ```
 
 A period or year that is not over yet is refused unless `--dry-run` is set.
-
-### Payments
-
-Download the camt.054 (credit notification) or camt.053 (statement) file
-from e-banking; only the database settings are needed.
-
-```bash
-# Docker Compose (in docker-compose/)
-docker compose run --rm -T zaptecctl payments import - < ~/Downloads/camt054.xml
-docker compose run --rm zaptecctl payments open
-```
-
-On OpenShift the file goes in through standard input of a one-off pod
-with the image, Secret and label of the CronJobs (the label lets the pod
-reach the database through the NetworkPolicy):
-
-```bash
-image=$(oc get cronjob zaptec-collect -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}')
-oc run zaptec-payments --rm -i --restart=Never --image="$image" \
-  --labels=app.kubernetes.io/component=zaptecctl --overrides='{"spec":{
-    "automountServiceAccountToken":false,
-    "securityContext":{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},
-    "containers":[{"name":"zaptec-payments","image":"'"$image"'","stdin":true,"args":["payments","import","-"],
-      "envFrom":[{"secretRef":{"name":"zaptec-billing-app"}}],
-      "env":[{"name":"POSTGRES_HOST","value":"zaptec-database"},{"name":"POSTGRES_SSLMODE","value":"disable"}],
-      "securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]}}' \
-  < ~/Downloads/camt054.xml
-```
-
-Only booked credits in CHF with one valid QR or creditor reference on the
-payment account (`PAYMENT_ACCOUNT_IBAN`) count. Reversals, pending entries,
-other currencies, payments without or with several references and
-payments to other accounts are listed as skipped; a reversal of an
-imported payment has to be checked by hand. Import either the camt.054 or the camt.053 files of an
-account, not both: the bank may give the same payment different
-references in the two, and it would count twice (`payments open` then
-shows the invoice as overpaid). Invoices sent before references existed are not
-tracked.
 
 ## Deployment to OpenShift
 
@@ -391,11 +342,13 @@ docker compose exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c 'table i
 - **Upgrade from 1.0.x:** the first collect after the upgrade fetches the
   last `ZAPTEC_HISTORY_MONTHS` again to store the installation of each
   session; `PAYMENT_REFERENCE` must be removed (every invoice gets its own
-  reference). Invoices sent before keep no reference and are not tracked
-  by `payments`. Going back to 1.0.x needs its settings again: a QR-IBAN,
+  reference). Going back to 1.0.x needs its settings again: a QR-IBAN,
   `PAYMENT_REFERENCE`, `ZAPTEC_INSTALLATION_ID` and `TARIFF_CHF_PER_KWH`,
   each as secret and in the `env` and names list of the deploy workflow
   (or the 1.0.x workflow).
+- **Upgrade from 1.1.0:** payment matching was removed; the first run
+  drops the `payments` table (imported bank data). Payment references
+  stay on the invoices.
 - **Tariff change:** add the new price to `TARIFF_SCHEDULE` (known prices
   can be entered in advance, e.g. a whole year of quarterly prices). Keep
   old entries as long as months at those prices may still be invoiced or
@@ -421,8 +374,6 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 - Images are built in GitHub Actions with SBOM and build provenance; base
   images and actions are pinned by digest/SHA.
 - Logs contain user IDs, amounts and mail subjects, never credentials.
-- Bank files: at most 64 MiB, parsed with Go's `encoding/xml`, which
-  resolves no external entities.
 
 ## Design notes
 
@@ -443,11 +394,6 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
   month is included (by its end time as recorded by Zaptec); the invoice
   run collects first and stops if the Zaptec API fails.
 
-## Limitations
-
-- Payments are matched only from bank files imported by hand (no bank
-  interface such as EBICS); no payment reminders.
-
 ## Development
 
 ```bash
@@ -462,10 +408,9 @@ cd .. && docker build -f dockerfiles/Dockerfile -t zaptec-billing-app go
 | Path | Content |
 | --- | --- |
 | `go/cmd/zaptecctl/` | command line |
-| `go/internal/app/` | collect, invoice, report, check, payments, scheduler |
+| `go/internal/app/` | collect, invoice, report, check, scheduler |
 | `go/internal/billing/` | energy per user and month, prices, VAT, rounding |
 | `go/internal/qrbill/` | QR-bill payload, IBAN and reference checks, formatting |
-| `go/internal/camt/` | incoming payments from camt.053/054 bank files |
 | `go/internal/document/` | invoice and report PDFs, payment part, fonts |
 | `go/internal/zaptec/` | Zaptec API client |
 | `go/internal/store/` | PostgreSQL schema and queries |
