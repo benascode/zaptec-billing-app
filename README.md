@@ -5,8 +5,18 @@
 <p align="center">
   <a href="https://github.com/benascode/zaptec-billing-app/actions/workflows/ci.yml"><img src="https://github.com/benascode/zaptec-billing-app/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go 1.27">
-  <img src="https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 19">
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-1.27.5-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5"></a>
+  <a href="https://docs.docker.com/compose/"><img src="https://img.shields.io/badge/docker%20compose-v2-2496ED?logo=docker&logoColor=white" alt="Docker Compose"></a>
+  <a href="https://www.redhat.com/en/technologies/cloud-computing/openshift"><img src="https://img.shields.io/badge/openshift-CronJobs-EE0000?logo=redhatopenshift&logoColor=white" alt="OpenShift CronJobs"></a>
+</p>
+
+<p align="center">
+  <a href="https://zaptec.com/"><img src="https://img.shields.io/badge/zaptec-API-1E1E1E" alt="Zaptec API"></a>
+  <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/postgresql-19.0-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 19.0"></a>
+  <a href="https://www.six-group.com/en/products-services/banking-services/payment-standardization/standards/qr-bill.html"><img src="https://img.shields.io/badge/swiss%20QR--bill-SIX%20IG-D52B1E" alt="Swiss QR-bill"></a>
+  <a href="https://github.com/GoogleContainerTools/distroless"><img src="https://img.shields.io/badge/distroless-debian%2013-4285F4?logo=google&logoColor=white" alt="distroless Debian 13"></a>
+  <a href="https://github.com/features/actions"><img src="https://img.shields.io/badge/github%20actions-CI%2FCD-2088FF?logo=githubactions&logoColor=white" alt="GitHub Actions"></a>
+  <a href="https://docs.gitlab.com/ci/"><img src="https://img.shields.io/badge/gitlab%20ci-fallback-FC6D26?logo=gitlab&logoColor=white" alt="GitLab CI"></a>
 </p>
 
 # zaptec-billing-app
